@@ -19,7 +19,21 @@ interface AttachmentPickerProps {
   className?: string
 }
 
-const DEFAULT_ACCEPT = "image/*,.pdf,.txt,.md,.docx,.rtf"
+// Só imagens e PDF são aceitos pelo modelo OpenAI como file parts.
+// Docx/rtf/txt/md aqui quebram o stream com AI_UnsupportedFunctionalityError.
+// Se o aluno precisar mandar texto de um docx, orientamos a colar/converter.
+const DEFAULT_ACCEPT = "image/*,application/pdf"
+
+// Whitelist client-side — sincronizado com sanitizeMessagesForOpenAI em
+// app/api/chat/route.ts. Se mudar aqui, mudar lá também.
+const ALLOWED_MIME_PREFIXES = ["image/"]
+const ALLOWED_MIME_EXACT = new Set(["application/pdf"])
+
+function isAllowedFile(file: File): boolean {
+  const mt = file.type.toLowerCase()
+  if (ALLOWED_MIME_EXACT.has(mt)) return true
+  return ALLOWED_MIME_PREFIXES.some((p) => mt.startsWith(p))
+}
 
 export function AttachmentPicker({
   attachments,
@@ -42,7 +56,12 @@ export function AttachmentPicker({
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return
     const additions: Attachment[] = []
+    const rejected: string[] = []
     for (const file of Array.from(files)) {
+      if (!isAllowedFile(file)) {
+        rejected.push(file.name)
+        continue
+      }
       additions.push({
         id: crypto.randomUUID(),
         file,
@@ -50,7 +69,14 @@ export function AttachmentPicker({
         kind: file.type.startsWith("image/") ? "image" : "file",
       })
     }
-    onAttachmentsChange([...attachments, ...additions])
+    if (rejected.length > 0) {
+      alert(
+        `Este formato ainda não é suportado no chat: ${rejected.join(", ")}.\n` +
+          "Aceitos: imagem (JPG, PNG, WEBP, GIF) e PDF.\n" +
+          "Dica: converta o Word/documento em PDF antes de anexar.",
+      )
+    }
+    if (additions.length > 0) onAttachmentsChange([...attachments, ...additions])
   }
 
   const removeAttachment = (id: string) => {
@@ -99,7 +125,7 @@ export function AttachmentPicker({
           onClick={() => attachInput.current?.click()}
           disabled={disabled}
           className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md border border-border/60 bg-card/50 hover:bg-secondary/50 hover:border-accent/50 text-foreground/80 transition-colors disabled:opacity-50"
-          title="Anexar arquivo (imagem, PDF, docx)"
+          title="Anexar arquivo (imagem ou PDF)"
         >
           <Paperclip className="h-3.5 w-3.5" />
           Anexar

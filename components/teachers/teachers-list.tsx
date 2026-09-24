@@ -36,9 +36,16 @@ export interface Teacher {
 
 interface TeachersListProps {
   teachers: Teacher[]
+  /**
+   * Role de quem está vendo. Liderança passa no gate desta página, mas
+   * /teachers/[id]/content exige role === "admin" e ejeta pro /dashboard.
+   * Escondemos o botão em vez de oferecer um beco sem saída.
+   */
+  viewerRole?: string | null
 }
 
-export function TeachersList({ teachers }: TeachersListProps) {
+export function TeachersList({ teachers, viewerRole }: TeachersListProps) {
+  const canSeeContent = viewerRole === "admin"
   const [query, setQuery] = useState("")
 
   const filtered = useMemo(() => {
@@ -138,12 +145,14 @@ export function TeachersList({ teachers }: TeachersListProps) {
                     )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    <Button asChild variant="ghost" size="sm" title="Ver conteúdo postado">
-                      <Link href={`/dashboard/teachers/${t.id}/content`}>
-                        <BookOpen className="h-4 w-4" />
-                        <span className="hidden lg:inline ml-1">Conteúdo</span>
-                      </Link>
-                    </Button>
+                    {canSeeContent && (
+                      <Button asChild variant="ghost" size="sm" title="Ver conteúdo postado">
+                        <Link href={`/dashboard/teachers/${t.id}/content`}>
+                          <BookOpen className="h-4 w-4" />
+                          <span className="hidden lg:inline ml-1">Conteúdo</span>
+                        </Link>
+                      </Button>
+                    )}
                     <Button asChild variant="ghost" size="sm" title="Editar dados">
                       <Link href={`/dashboard/teachers/${t.id}/edit`}>
                         <Pencil className="h-4 w-4" />

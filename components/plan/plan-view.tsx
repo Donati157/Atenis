@@ -1,13 +1,13 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { createClient } from "@/lib/supabase/client"
 import { useRouter } from "next/navigation"
-import { CheckCircle2, Clock, ChevronRight, Pause, Trash2 } from "lucide-react"
+import { CheckCircle2, Clock, ChevronRight, Pause, Trash2, Loader2 } from "lucide-react"
 
 export interface StudyPlanRow {
   id: string
@@ -32,6 +32,9 @@ interface Props {
 export function PlanView({ plans }: Props) {
   const router = useRouter()
   const [updating, setUpdating] = useState<string | null>(null)
+  // Guard imediato (não depende de re-render). setState fica pra UX;
+  // a Set é a proteção real contra double-submit.
+  const inFlightRef = useRef<Set<string>>(new Set())
 
   if (plans.length === 0) {
     return (
@@ -44,19 +47,29 @@ export function PlanView({ plans }: Props) {
     )
   }
 
-  const advance = async (planId: string, currentDay: number, total: number) => {
+  const advance = async (planId: string, currentDay: number) => {
+    // Guard imediato — se já tem request em voo pra esse plan, ignora.
+    if (inFlightRef.current.has(planId)) return
+    inFlightRef.current.add(planId)
     setUpdating(planId)
     try {
-      const supabase = createClient()
-      const nextDay = Math.min(currentDay + 1, total)
-      const newStatus = nextDay >= total ? "completed" : "active"
-      await supabase
-        .from("study_plans")
-        .update({ current_day: nextDay, status: newStatus, updated_at: new Date().toISOString() })
-        .eq("id", planId)
+      const res = await fetch("/api/plan/advance-day", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan_id: planId, expected_day: currentDay }),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        alert(err.error || "Erro ao concluir dia. Tente novamente.")
+        return
+      }
+      // Sucesso — recarrega dados do servidor pra pegar current_day real.
       router.refresh()
+    } catch (e) {
+      alert("Falha de rede. Recarregue a página e tente de novo.")
     } finally {
       setUpdating(null)
+      inFlightRef.current.delete(planId)
     }
   }
 
@@ -145,11 +158,20 @@ export function PlanView({ plans }: Props) {
                   <div className="flex gap-2 pt-2">
                     <Button
                       size="sm"
-                      onClick={() => advance(plan.id, cur, total)}
+                      onClick={() => advance(plan.id, cur)}
                       disabled={updating === plan.id}
                     >
-                      Marcar dia como concluído
-                      <ChevronRight className="h-4 w-4" />
+                      {updating === plan.id ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Concluindo…
+                        </>
+                      ) : (
+                        <>
+                          Marcar dia como concluído
+                          <ChevronRight className="h-4 w-4" />
+                        </>
+                      )}
                     </Button>
                     <Button
                       size="sm"

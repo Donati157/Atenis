@@ -13,7 +13,8 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["test/vnext/**/*.test.ts"],
+    // test/vnext = runtime pedagógico; test/security = invariantes P0.
+    include: ["test/**/*.test.ts"],
     environment: "node",
     globals: false,
     sequence: { shuffle: false },

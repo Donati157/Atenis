@@ -36,9 +36,18 @@ export interface Student {
 
 interface StudentsListProps {
   students: Student[]
+  /**
+   * Role de quem está vendo a lista. Liderança passa no gate desta página
+   * (isStaffRole inclui leadership), mas /progress e /history exigem
+   * professor|admin e ejetam pro /dashboard sem mensagem. Enquanto is_staff()
+   * no SQL não incluir leadership, escondemos os links em vez de oferecer um
+   * beco sem saída.
+   */
+  viewerRole?: string | null
 }
 
-export function StudentsList({ students }: StudentsListProps) {
+export function StudentsList({ students, viewerRole }: StudentsListProps) {
+  const canSeeProgress = viewerRole === "professor" || viewerRole === "admin"
   const [query, setQuery] = useState("")
   const [grade, setGrade] = useState<string>("all")
 
@@ -181,18 +190,22 @@ export function StudentsList({ students }: StudentsListProps) {
                     )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    <Button asChild variant="ghost" size="sm" title="Ver progresso">
-                      <Link href={`/dashboard/students/${s.id}/progress`}>
-                        <TrendingUp className="h-4 w-4" />
-                        <span className="hidden lg:inline ml-1">Progresso</span>
-                      </Link>
-                    </Button>
-                    <Button asChild variant="ghost" size="sm" title="Ver histórico">
-                      <Link href={`/dashboard/students/${s.id}/history`}>
-                        <History className="h-4 w-4" />
-                        <span className="hidden lg:inline ml-1">Histórico</span>
-                      </Link>
-                    </Button>
+                    {canSeeProgress && (
+                      <>
+                        <Button asChild variant="ghost" size="sm" title="Ver progresso">
+                          <Link href={`/dashboard/students/${s.id}/progress`}>
+                            <TrendingUp className="h-4 w-4" />
+                            <span className="hidden lg:inline ml-1">Progresso</span>
+                          </Link>
+                        </Button>
+                        <Button asChild variant="ghost" size="sm" title="Ver histórico">
+                          <Link href={`/dashboard/students/${s.id}/history`}>
+                            <History className="h-4 w-4" />
+                            <span className="hidden lg:inline ml-1">Histórico</span>
+                          </Link>
+                        </Button>
+                      </>
+                    )}
                     <Button asChild variant="ghost" size="sm" title="Editar dados">
                       <Link href={`/dashboard/students/${s.id}/edit`}>
                         <Pencil className="h-4 w-4" />

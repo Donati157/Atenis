@@ -13,7 +13,22 @@ revoke update (hidden_from_staff) on public.profiles from anon;
 
 -- ========== 2. list_students_for_staff já filtra hidden ==========
 -- (Definida em 009_staff_access.sql.) Recriamos pra garantir filtro presente.
-create or replace function public.list_students_for_staff()
+do $$
+declare
+  r record;
+begin
+  for r in
+    select oid::regprocedure as sig
+    from pg_proc
+    where proname = 'list_students_for_staff'
+      and pronamespace = 'public'::regnamespace
+  loop
+    execute 'drop function ' || r.sig || ' cascade';
+  end loop;
+end;
+$$;
+
+create function public.list_students_for_staff()
 returns table (
   id uuid,
   full_name text,

@@ -64,8 +64,10 @@ export default async function MaterialPage() {
               Matéria
             </h1>
             <p className="text-sm sm:text-base text-muted-foreground mt-1">
-              Aqui você publica o conteúdo das suas aulas, datas e formatos de
-              prova, e roteiros de estudo. Os alunos verão tudo que você publicar.
+              Aqui você registra o conteúdo das suas aulas, datas e formatos de
+              prova, e roteiros de estudo. Por enquanto esse material fica
+              visível para você e para a coordenação — a exibição para os alunos
+              entra numa próxima versão.
             </p>
           </div>
 

@@ -79,7 +79,7 @@ export default async function TeachersPage() {
               <code className="font-mono">015_list_professors.sql</code> foi executada no Supabase.
             </div>
           ) : (
-            <TeachersList teachers={list} />
+            <TeachersList teachers={list} viewerRole={role} />
           )}
         </div>
       </div>

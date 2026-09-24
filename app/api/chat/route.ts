@@ -450,9 +450,86 @@ const recordMasterySchema = z.object({
     ),
 })
 
+// Media types que o @ai-sdk/openai aceita como file part (imagem e PDF).
+// Qualquer outro tipo quebra convertToModelMessages com
+// AI_UnsupportedFunctionalityError e derruba o stream. Sanitizamos antes.
+const OPENAI_FILE_TYPES = new Set<string>([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "application/pdf",
+])
+
+function isSupportedFilePart(mediaType: string): boolean {
+  const mt = mediaType.toLowerCase()
+  return OPENAI_FILE_TYPES.has(mt) || mt.startsWith("image/")
+}
+
+// Remove file parts com mediaType não suportado (ex: .docx, .rtf) e injeta
+// um text part avisando o modelo que o aluno tentou anexar algo — pra ele
+// pedir que cole o texto ou converta em PDF.
+function sanitizeMessagesForOpenAI(messages: UIMessage[]): UIMessage[] {
+  return messages.map((msg) => {
+    const kept: typeof msg.parts = []
+    const dropped: string[] = []
+    for (const part of msg.parts) {
+      if (part.type === "file") {
+        const p = part as unknown as {
+          mediaType?: string
+          mimeType?: string
+          filename?: string
+          name?: string
+        }
+        const mediaType = p.mediaType || p.mimeType || ""
+        if (isSupportedFilePart(mediaType)) {
+          kept.push(part)
+        } else {
+          const filename = p.filename || p.name || "arquivo"
+          const label = mediaType || "tipo desconhecido"
+          dropped.push(`${filename} (${label})`)
+        }
+      } else {
+        kept.push(part)
+      }
+    }
+    if (dropped.length > 0) {
+      kept.push({
+        type: "text",
+        text:
+          `[Nota do sistema: o aluno tentou anexar ${dropped.join(", ")}, ` +
+          `mas o modelo só aceita imagem e PDF. Peça pra ele colar o texto ` +
+          `do arquivo ou salvar como PDF antes de reenviar.]`,
+      } as (typeof msg.parts)[number])
+    }
+    return { ...msg, parts: kept }
+  })
+}
+
 export async function POST(req: Request) {
+  const supabase = await createClient()
+
+  // Auth gate OBRIGATÓRIO. Sem isso o endpoint ficava aberto na internet e
+  // qualquer um podia queimar a OPENAI_API_KEY (custo direto). O único
+  // consumidor legítimo é components/chat-interface.tsx, que só renderiza
+  // sob /dashboard — rota já protegida pelo middleware. Contas anônimas do
+  // Supabase (anonymous sign-in) também produzem user aqui, então o fluxo
+  // "experimentar sem cadastro" continua funcionando.
   const {
-    messages,
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return new Response(JSON.stringify({ error: "unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    })
+  }
+  const userId: string = user.id
+
+  const {
+    messages: rawMessages,
     subject,
     subSubject,
     examPrep,
@@ -462,33 +539,27 @@ export async function POST(req: Request) {
     vanillaMode,
   }: ChatRequestBody = await req.json()
 
+  // Filtra anexos incompatíveis com OpenAI antes de qualquer outra coisa.
+  const messages = sanitizeMessagesForOpenAI(rawMessages)
+
   // Resolve o modo (com compat pro vanillaMode antigo).
   const mode: ChatMode = incomingMode ?? (vanillaMode ? "fast" : "atenis")
   const isFast = mode === "fast"
 
-  const supabase = await createClient()
-
-  // Pega série e nome do aluno autenticado pra injetar no prompt.
-  // Se falhar (não logado, etc.) seguimos sem contexto.
+  // Série e nome do aluno pra injetar no prompt. Falha aqui não é fatal —
+  // o chat funciona sem contexto, só perde a calibragem por série.
   let gradeLevel: string | null = null
   let fullName: string | null = null
-  let userId: string | null = null
   try {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser()
-    if (user) {
-      userId = user.id
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("grade_level, full_name")
-        .eq("id", user.id)
-        .maybeSingle()
-      gradeLevel = (profile?.grade_level as string | null) ?? null
-      fullName = (profile?.full_name as string | null) ?? null
-    }
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("grade_level, full_name")
+      .eq("id", userId)
+      .maybeSingle()
+    gradeLevel = (profile?.grade_level as string | null) ?? null
+    fullName = (profile?.full_name as string | null) ?? null
   } catch {
-    // ignora — segue sem contexto do aluno
+    // segue sem contexto do aluno
   }
 
   // Histórico/persistência: thread vem com id gerado no cliente (UUID).

@@ -42,6 +42,18 @@ export default async function StudentProgressPage({
     limit_rows: 500,
   })
 
+  // Memória acadêmica do aluno. Sem isso o InsightsDashboard cai no default
+  // `mastery=[]` e os 4 MetricCards mostram 0 mesmo com dados no banco.
+  // Policy tm_select_staff (025) permite staff ler o domínio de qualquer aluno.
+  const { data: masteryData } = await supabase
+    .from("topic_mastery")
+    .select("id, subject, topic, box, times_seen, times_correct, last_seen, next_review")
+    .eq("user_id", id)
+    .order("next_review", { ascending: true })
+    .limit(200)
+
+  const mastery = masteryData ?? []
+
   if (error) {
     console.error("[students/progress] list_events_for_user failed:", error.message)
   }
@@ -83,7 +95,7 @@ export default async function StudentProgressPage({
               )}
             </div>
           ) : (
-            <InsightsDashboard events={list} />
+            <InsightsDashboard events={list} mastery={mastery} />
           )}
         </div>
       </div>

@@ -79,7 +79,7 @@ export default async function StudentsPage() {
               <code className="font-mono">009_staff_access.sql</code> foi executada no Supabase.
             </div>
           ) : (
-            <StudentsList students={list} />
+            <StudentsList students={list} viewerRole={role} />
           )}
         </div>
       </div>
