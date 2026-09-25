@@ -5,18 +5,22 @@
 // (dev-only, MockProvider + fixtures), este usa OpenAI direto
 // (gpt-4o-mini) e exige autenticação Supabase.
 //
-// Persistência: LearningTopicState é STATELESS entre requests do server.
-// O cliente mantém `priorState` no estado React e reenvía a cada tick —
-// server não precisa de DB pra Runtime funcionar. Persistência real
-// (SupabaseLearningStore) fica pra fase futura.
+// Persistência: o estado vive em learning_topic_state (migration 032) via
+// SupabaseLearningStore. O cliente NÃO manda mais `priorState` — antes ele
+// reenviava o state inteiro e o Runtime confiava nele, o que colocava
+// mastery, attempts e answeredSuccessfully sob controle do browser. Agora
+// o servidor é dono do estado e o refresh não apaga a sessão.
+//
+// Avaliação: DeterministicAnswerEvaluator compara a resposta do aluno com
+// o `expectedAnswer` do banco, no servidor. O evento `answer` carrega só o
+// TEXTO da resposta — o cliente não declara acerto.
 //
 // Provider: OpenAIProvider ativado. Requer OPENAI_API_KEY no ambiente.
 // Rota falha graciosamente com 503 se a chave não estiver presente.
 //
-// Anti-vazamento: response é o `RuntimeOutput` completo, mas
-// `question-brief` (que o Critic aplica na composição do prompt) já
-// garante que gabaritos nunca vazam ao modelo. UI consumidora exibe
-// apenas campos apresentáveis.
+// Anti-vazamento: `sanitizeOutput` remove `expectedAnswer` e o state
+// interno antes de serializar. O output bruto do Runtime carrega a Question
+// completa, então serializá-lo inteiro entregava o gabarito ao DevTools.
 
 import { NextResponse } from "next/server"
 import { z } from "zod"
@@ -24,7 +28,6 @@ import { createClient } from "@/lib/supabase/server"
 import { SystemClock } from "@/lib/vnext/clock"
 import { CounterIdGenerator } from "@/lib/vnext/ids"
 import { MethodEngine } from "@/lib/vnext/engine"
-import { InMemoryLearningStore } from "@/lib/vnext/learning/store"
 import { createGateway } from "@/lib/vnext/gateway"
 import { OpenAIProvider } from "@/lib/vnext/gateway/providers/openai"
 import { analyze } from "@/lib/vnext/critic"
@@ -35,8 +38,12 @@ import {
 } from "@/lib/vnext/questions"
 import { InMemorySourceRegistry } from "@/lib/vnext/knowledge"
 import { InMemoryMisconceptionRegistry } from "@/lib/vnext/misconceptions"
-import { loadQuadraticaDataset } from "@/lib/vnext/datasets/matematica-funcao-quadratica"
-import type { LearningTopicState } from "@/lib/vnext/learning/types"
+import { loadDatasetFor } from "@/lib/vnext/datasets/registry"
+import { SupabaseLearningStore } from "@/lib/vnext/learning/supabase-store"
+import { DeterministicAnswerEvaluator } from "@/lib/vnext/evaluator/deterministic"
+import { recordEvidence } from "@/lib/adaptive/evidence"
+import { sanitizeOutput } from "@/lib/vnext/runtime/sanitize-output"
+import type { RuntimeOutput } from "@/lib/vnext/runtime/types"
 
 export const maxDuration = 60
 export const dynamic = "force-dynamic"
@@ -47,26 +54,32 @@ const contextSchema = z.object({
   schoolStage: z.string().min(1).max(40).optional(),
 })
 
+// O evento `answer` NÃO aceita mais `correct`. Antes o cliente declarava
+// o próprio acerto e o Runtime usava isso via `trustedEvaluation`. Agora o
+// aluno manda só o TEXTO da resposta e quem julga é o
+// DeterministicAnswerEvaluator, no servidor, contra o expectedAnswer do
+// banco. `strategyUsed` também saiu: o servidor já sabe qual estratégia
+// está ativa pelo state.
 const studentEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("start") }),
   z.object({ kind: z.literal("confused"), text: z.string().max(4000).optional() }),
   z.object({
     kind: z.literal("answer"),
-    correct: z.boolean(),
-    strategyUsed: z.string().min(1).max(60),
-    text: z.string().max(8000).optional(),
+    text: z.string().min(1).max(8000),
   }),
   z.object({ kind: z.literal("self-report-ready") }),
 ])
 
+// `priorState` saiu do contrato. O estado agora vive em
+// learning_topic_state (032) e é carregado pelo SupabaseLearningStore.
+// Antes o cliente reenviava o state inteiro e o Runtime confiava nele
+// (runtime/index.ts:240-241), o que deixava mastery, attempts,
+// answeredSuccessfully e verifyPassStreak sob controle do browser.
 const requestSchema = z.object({
   topic: z.string().min(1).max(128),
   message: z.string().max(8000).default(""),
   studentEvent: studentEventSchema.nullish(),
   context: contextSchema,
-  // priorState: o cliente reenvía o state do último tick pra manter
-  // continuidade sem persistência server-side.
-  priorState: z.record(z.string(), z.unknown()).nullish(),
 })
 
 export async function POST(request: Request) {
@@ -104,7 +117,7 @@ export async function POST(request: Request) {
 
   try {
     const output = await runTick(user.id, parsed.data)
-    return NextResponse.json({ output })
+    return NextResponse.json({ output: sanitizeOutput(output) })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     return NextResponse.json(
@@ -119,7 +132,6 @@ interface TickInput {
   message: string
   studentEvent?: z.infer<typeof studentEventSchema> | null
   context: z.infer<typeof contextSchema>
-  priorState?: Record<string, unknown> | null
 }
 
 async function runTick(studentId: string, input: TickInput) {
@@ -131,15 +143,20 @@ async function runTick(studentId: string, input: TickInput) {
   const sourceRegistry = new InMemorySourceRegistry()
   const misconceptionRegistry = new InMemoryMisconceptionRegistry()
   const bank = new InMemoryQuestionBank(sourceRegistry, misconceptionRegistry)
-  // Dataset único hoje: quadrática. Futuras matérias vêm por
-  // context.subject → loader diferente. Mantido simples por enquanto.
-  await loadQuadraticaDataset(sourceRegistry, bank, misconceptionRegistry)
+  const dataset = await loadDatasetFor(
+    input.context.subject,
+    input.topic,
+    sourceRegistry,
+    bank,
+    misconceptionRegistry,
+  )
   const selector = new DeterministicQuestionSelector(bank)
+  const store = new SupabaseLearningStore()
 
   const runtime = new Runtime({
     gateway,
     engine: new MethodEngine(),
-    store: new InMemoryLearningStore(),
+    store,
     clock: new SystemClock(),
     ids: new CounterIdGenerator(),
     criticAnalyze: (r) => analyze(r),
@@ -147,14 +164,100 @@ async function runTick(studentId: string, input: TickInput) {
     questionSelector: selector,
     requireQuestion: true,
     misconceptionRegistry,
+    // Evaluator determinístico: compara a resposta com o expectedAnswer
+    // do banco. É o que torna o veredito confiável sem o cliente declarar.
+    evaluator: new DeterministicAnswerEvaluator(bank),
   })
 
-  return runtime.tick({
+  // Estado ANTES do tick, pra detectar se este tick produziu uma
+  // tentativa nova (e portanto evidência).
+  const before = await store.load(studentId, input.topic)
+  const attemptsBefore = before?.attempts.length ?? 0
+  const pendingQuestionId = before?.pendingQuestionId ?? null
+
+  // `answerContext` é o que habilita o caminho do evaluator em
+  // evaluate-answer.ts:150. Sem ele, com evaluator injetado, o Runtime
+  // aborta com "answer-context-required" — de propósito.
+  const answerContext =
+    input.studentEvent?.kind === "answer" && pendingQuestionId
+      ? { question: input.message || "", questionId: pendingQuestionId }
+      : null
+
+  const output = await runtime.tick({
     studentId,
     topic: input.topic,
     message: input.message,
-    studentEvent: (input.studentEvent ?? null) as never,
+    studentEvent: toEngineEvent(input.studentEvent) as never,
+    answerContext,
     context: input.context as never,
-    priorState: (input.priorState ?? undefined) as LearningTopicState | undefined,
   })
+
+  await maybeRecordEvidence({
+    studentId,
+    topic: input.topic,
+    subject: input.context.subject,
+    datasetTopic: dataset.topic,
+    output,
+    attemptsBefore,
+  })
+
+  return output
+}
+
+/**
+ * Converte o evento da rota pro formato do engine. O `correct` que o
+ * engine espera em `answer` é preenchido com `false` porque o Runtime só
+ * o consome no caminho `trustedEvaluation`, que NÃO está habilitado —
+ * quem decide é o evaluator. `strategyUsed` vem do state no servidor.
+ */
+function toEngineEvent(ev: z.infer<typeof studentEventSchema> | null | undefined) {
+  if (!ev) return null
+  if (ev.kind === "answer") {
+    return { kind: "answer", correct: false, strategyUsed: "worked_example", text: ev.text }
+  }
+  return ev
+}
+
+/**
+ * Registra evidência quando este tick produziu uma tentativa avaliada.
+ *
+ * A chave de idempotência usa o índice da tentativa: reenviar a mesma
+ * resposta não move a caixa Leitner duas vezes.
+ */
+async function maybeRecordEvidence(args: {
+  studentId: string
+  topic: string
+  subject: string
+  datasetTopic: string
+  output: RuntimeOutput
+  attemptsBefore: number
+}) {
+  const { output, attemptsBefore } = args
+  const attempts = output.state.attempts
+  if (attempts.length <= attemptsBefore) return
+
+  const last = attempts[attempts.length - 1]
+  // `partial` e tentativas sem veredito claro não viram evidência.
+  // Conversar sobre um assunto não é demonstrar domínio dele.
+  if (last.outcome !== "success" && last.outcome !== "failure") return
+  // `confused` é sinal pedagógico, não avaliação de resposta.
+  if (last.eventKind !== "answer") return
+
+  try {
+    await recordEvidence({
+      userId: args.studentId,
+      subject: args.subject,
+      topic: args.datasetTopic || args.topic,
+      correct: last.outcome === "success",
+      confidence: 1,
+      source: "study-session",
+      evidenceKey: `study:${args.studentId}:${args.topic}:${last.questionId ?? "none"}:${attempts.length}`,
+      sessionId: args.topic,
+      questionId: last.questionId,
+      detail: `Sessão guiada, fase ${last.methodPhase}, estratégia ${last.strategy}.`,
+    })
+  } catch {
+    // Evidência é efeito colateral: falhar aqui não pode derrubar a
+    // resposta pedagógica que o aluno já recebeu.
+  }
 }

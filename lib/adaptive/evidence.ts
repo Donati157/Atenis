@@ -1,0 +1,198 @@
+// lib/adaptive/evidence.ts
+//
+// Ponto ÚNICO de escrita de evidência avaliada. SERVER-ONLY.
+//
+// Uma evidência é um fato observado sobre o aluno: "errou uma questão de
+// equivalência de frações em 24/09". Ela é registrada em learning_events
+// e move a caixa Leitner do aluno em topic_mastery.
+//
+// REGRAS QUE ESTE MÓDULO GARANTE
+//
+// 1. O cliente nunca declara acerto. Quem chama aqui já avaliou no
+//    servidor — o evaluator determinístico (lib/vnext/evaluator/
+//    deterministic.ts) ou a tool record_mastery do chat, que roda dentro
+//    do route handler.
+//
+// 2. Nem toda interação vira evidência. Conversar sobre um assunto não é
+//    demonstrar domínio dele. Só entra aqui o que tem veredito.
+//    `unclear` do evaluator NÃO chega aqui de propósito.
+//
+// 3. Replay não conta duas vezes. `evidenceKey` é único (índice parcial da
+//    032). Reenviar a mesma resposta registra uma vez só e, principalmente,
+//    move a caixa Leitner uma vez só.
+//
+// 4. Falha aqui nunca derruba a resposta ao aluno. Erro é reportado no
+//    retorno, não lançado.
+
+import { getServiceClient } from "@/lib/supabase/service"
+import { applyAttempt, masteryPercent } from "@/lib/spaced-repetition"
+
+export type EvidenceSource = "chat" | "study-session" | "practice-exam"
+
+export interface RecordEvidenceInput {
+  /** Derivado da sessão no servidor. Nunca do body da request. */
+  userId: string
+  subject: string
+  topic: string
+  /** Veredito do servidor. `unclear` não deve chegar aqui. */
+  correct: boolean
+  /** 0..1 — quão confiável é este veredito. Determinístico = 1. */
+  confidence: number
+  source: EvidenceSource
+  /**
+   * Chave de idempotência. Precisa identificar univocamente a tentativa:
+   * ex. `study:${sessionId}:${questionId}` ou `chat:${threadId}:${n}`.
+   */
+  evidenceKey: string
+  sessionId?: string | null
+  threadId?: string | null
+  questionId?: string | null
+  /** Motivo legível do veredito, pra auditoria. Não é chain-of-thought. */
+  detail?: string
+}
+
+export interface RecordEvidenceResult {
+  ok: boolean
+  /** false = replay; a evidência já existia e nada foi recontado. */
+  recorded: boolean
+  box: number | null
+  masteryPercent: number | null
+  nextReview: string | null
+  error?: string
+}
+
+const NOT_CONFIGURED: RecordEvidenceResult = {
+  ok: false,
+  recorded: false,
+  box: null,
+  masteryPercent: null,
+  nextReview: null,
+  error: "service_role_not_configured",
+}
+
+function normalize(s: string, max: number): string {
+  return s.trim().slice(0, max)
+}
+
+/**
+ * Registra uma evidência avaliada e atualiza o modelo do aluno.
+ * A atualização de mastery só acontece se a evidência for nova.
+ */
+export async function recordEvidence(
+  input: RecordEvidenceInput,
+): Promise<RecordEvidenceResult> {
+  const sb = getServiceClient()
+  if (!sb) return NOT_CONFIGURED
+
+  const subject = normalize(input.subject, 80)
+  const topic = normalize(input.topic, 120)
+  if (!subject || !topic) {
+    return { ...NOT_CONFIGURED, error: "subject_and_topic_required" }
+  }
+
+  // 1) Evidência. O índice único parcial em metadata->>'evidence_key'
+  //    (032) transforma replay em violação de unicidade.
+  const { error: insertError } = await sb.from("learning_events").insert({
+    user_id: input.userId,
+    kind: "exercise_answer",
+    subject,
+    topic,
+    correct: input.correct,
+    score: input.correct ? 1 : 0,
+    metadata: {
+      evidence_key: input.evidenceKey,
+      source: input.source,
+      confidence: input.confidence,
+      session_id: input.sessionId ?? null,
+      thread_id: input.threadId ?? null,
+      question_id: input.questionId ?? null,
+      detail: input.detail ?? null,
+    },
+  })
+
+  if (insertError) {
+    // 23505 = unique_violation → replay. Devolve o estado atual sem
+    // recontar. Qualquer outro erro é falha real.
+    if (insertError.code === "23505") {
+      const current = await readMastery(sb, input.userId, subject, topic)
+      return {
+        ok: true,
+        recorded: false,
+        box: current?.box ?? null,
+        masteryPercent: current ? masteryPercent(current.box) : null,
+        nextReview: current?.next_review ?? null,
+      }
+    }
+    return { ...NOT_CONFIGURED, ok: false, error: insertError.message }
+  }
+
+  // 2) Modelo do aluno. Só chega aqui se a evidência era nova.
+  const existing = await readMastery(sb, input.userId, subject, topic)
+  const next = applyAttempt(
+    existing
+      ? {
+          box: existing.box,
+          timesSeen: existing.times_seen,
+          timesCorrect: existing.times_correct,
+        }
+      : null,
+    input.correct,
+  )
+
+  const { error: upsertError } = await sb.from("topic_mastery").upsert(
+    {
+      user_id: input.userId,
+      subject,
+      topic,
+      box: next.box,
+      times_seen: next.timesSeen,
+      times_correct: next.timesCorrect,
+      last_seen: next.lastSeen.toISOString(),
+      next_review: next.nextReview.toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "user_id,subject,topic" },
+  )
+
+  if (upsertError) {
+    return {
+      ok: false,
+      recorded: true,
+      box: null,
+      masteryPercent: null,
+      nextReview: null,
+      error: upsertError.message,
+    }
+  }
+
+  return {
+    ok: true,
+    recorded: true,
+    box: next.box,
+    masteryPercent: masteryPercent(next.box),
+    nextReview: next.nextReview.toISOString(),
+  }
+}
+
+interface MasteryRowRaw {
+  box: number
+  times_seen: number
+  times_correct: number
+  next_review: string
+}
+
+async function readMastery(
+  sb: NonNullable<ReturnType<typeof getServiceClient>>,
+  userId: string,
+  subject: string,
+  topic: string,
+): Promise<MasteryRowRaw | null> {
+  const { data } = await sb
+    .from("topic_mastery")
+    .select("box, times_seen, times_correct, next_review")
+    .eq("user_id", userId)
+    .eq("subject", subject)
+    .eq("topic", topic)
+    .maybeSingle()
+  return (data as MasteryRowRaw | null) ?? null
+}

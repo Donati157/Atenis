@@ -20,8 +20,8 @@ import {
 } from "@/lib/subjects"
 import { VOICE_PROMPT } from "@/lib/voice"
 import { TEACHING_METHODS_PROMPT, PROVA_MODE_PROMPT } from "@/lib/teaching-methods"
-import { applyAttempt } from "@/lib/spaced-repetition"
 import { createClient } from "@/lib/supabase/server"
+import { recordEvidence } from "@/lib/adaptive/evidence"
 
 const GRADE_LABELS: Record<string, string> = {
   "6th_grade": "6º ano (Ensino Fundamental II)",
@@ -649,38 +649,33 @@ export async function POST(req: Request) {
     execute: async ({ subject: subj, topic, correct }) => {
       if (!userId) return { ok: false }
       try {
-        const { data: existing } = await supabase
-          .from("topic_mastery")
-          .select("box, times_seen, times_correct")
-          .eq("user_id", userId)
-          .eq("subject", subj.trim().slice(0, 80))
-          .eq("topic", topic.trim().slice(0, 120))
-          .maybeSingle()
-        const next = applyAttempt(
-          existing
-            ? {
-                box: existing.box as number,
-                timesSeen: existing.times_seen as number,
-                timesCorrect: existing.times_correct as number,
-              }
-            : null,
+        // Passa por lib/adaptive/evidence.ts em vez de escrever
+        // topic_mastery direto. Duas razões:
+        //  1. A 032 tirou o INSERT/UPDATE de topic_mastery do role
+        //     `authenticated`; este handler usa o client do usuário, então
+        //     a escrita direta passaria a ser negada.
+        //  2. A evidência precisa ficar registrada em learning_events
+        //     também — é o que alimenta os Insights e a visão do professor.
+        //     Antes o chat movia a caixa Leitner sem deixar rastro.
+        //
+        // A chave de idempotência inclui a thread e o índice da mensagem,
+        // então reprocessar o mesmo turno não conta o acerto duas vezes.
+        const evidenceKey = `chat:${threadId ?? "no-thread"}:${messages.length}:${subj}:${topic}`
+        const res = await recordEvidence({
+          userId,
+          subject: subj,
+          topic,
           correct,
-        )
-        await supabase.from("topic_mastery").upsert(
-          {
-            user_id: userId,
-            subject: subj.trim().slice(0, 80),
-            topic: topic.trim().slice(0, 120),
-            box: next.box,
-            times_seen: next.timesSeen,
-            times_correct: next.timesCorrect,
-            last_seen: next.lastSeen.toISOString(),
-            next_review: next.nextReview.toISOString(),
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "user_id,subject,topic" },
-        )
-        return { ok: true, box: next.box }
+          // O veredito vem do modelo avaliando a interação, não de uma
+          // comparação mecânica com gabarito — por isso não é 1.
+          confidence: 0.7,
+          source: "chat",
+          evidenceKey,
+          threadId,
+          detail: "Avaliação do tutor durante a conversa.",
+        })
+        if (!res.ok) return { ok: false }
+        return { ok: true, box: res.box, recorded: res.recorded }
       } catch {
         return { ok: false }
       }

@@ -211,6 +211,14 @@ async function upsertProfile(sb, userId, account) {
     patch.teaching_assignments = {}
   }
   if (patch.role !== "leadership") patch.leadership_title = null
+
+  // Marca o onboarding como concluído. Sem isso, a guarda de uso único da
+  // migration 028 (que só bloqueia promoção quando onboarding_completed_at
+  // não é nulo) deixaria a conta provisionada se auto-promover uma vez via
+  // apply_signup_intent — a role aqui é definida por decisão operacional, o
+  // usuário não deve poder trocá-la depois.
+  patch.onboarding_completed_at = new Date().toISOString()
+
   const { error } = await sb
     .from("profiles")
     .upsert(patch, { onConflict: "id" })

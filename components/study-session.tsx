@@ -66,6 +66,10 @@ interface RuntimeReply {
   nextStep: string
 }
 
+// Espelha o retorno de `sanitizeOutput` em app/api/vnext/session/route.ts.
+// O `state` completo e o `expectedAnswer` da questão NÃO vêm mais — o
+// servidor é dono do estado (learning_topic_state) e o gabarito nunca sai
+// do processo. `progress` é o resumo apresentável derivado do state.
 interface RuntimeOutput {
   studentId: string
   topic: string
@@ -73,13 +77,20 @@ interface RuntimeOutput {
   awaitingStudentInput: boolean
   reply: RuntimeReply | null
   aborted?: { reason: string; detail?: string }
-  state: Record<string, unknown>
   selectedQuestion?: {
     id: string
     question: string
-    questionType: string
+    topic: string
+    skill: string
     difficulty: string
+    options?: Array<{ id: string; text: string }>
   } | null
+  progress: {
+    methodPhase: string
+    mastery: string
+    attempts: number
+    answeredSuccessfully: number
+  }
 }
 
 interface Turn {
@@ -114,8 +125,13 @@ export function StudySession({
   const [input, setInput] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [priorState, setPriorState] = useState<Record<string, unknown> | null>(null)
   const [phase, setPhase] = useState<string>("diagnose")
+  const [progress, setProgress] = useState<RuntimeOutput["progress"] | null>(null)
+  // Quando o Atenis apresenta uma questão, o próximo envio do aluno é uma
+  // RESPOSTA a ela, não conversa solta. É isso que dispara a avaliação
+  // server-side. Antes a UI nunca mandava studentEvent, então o Runtime
+  // ficava repetindo `diagnose` pra sempre.
+  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const send = useCallback(async () => {
@@ -129,6 +145,13 @@ export function StudySession({
     setInput("")
 
     try {
+      // Só o TEXTO da resposta vai no evento. Quem decide se acertou é o
+      // evaluator determinístico no servidor, comparando com o gabarito
+      // que o browser nunca recebe.
+      const studentEvent = pendingQuestion
+        ? { kind: "answer" as const, text }
+        : { kind: "start" as const }
+
       const res = await fetch("/api/vnext/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -136,7 +159,7 @@ export function StudySession({
           topic,
           message: text,
           context: { subject, grade, schoolStage },
-          priorState,
+          studentEvent,
         }),
       })
 
@@ -166,7 +189,9 @@ export function StudySession({
       }
       setTurns((prev) => [...prev, atenisTurn])
       setPhase(output.executedPhase)
-      setPriorState(output.state)
+      setProgress(output.progress)
+      // Se veio questão nova, o próximo envio é resposta a ela.
+      setPendingQuestion(output.selectedQuestion?.id ?? null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       // devolve o texto pro input pra que o aluno possa reeditar
@@ -176,7 +201,7 @@ export function StudySession({
       setLoading(false)
       inputRef.current?.focus()
     }
-  }, [input, loading, priorState, topic, subject, grade, schoolStage])
+  }, [input, loading, pendingQuestion, topic, subject, grade, schoolStage])
 
   const handleKey = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

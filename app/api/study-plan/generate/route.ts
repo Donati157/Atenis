@@ -2,6 +2,7 @@ import { generateObject } from "ai"
 import { openai } from "@ai-sdk/openai"
 import { z } from "zod"
 import { createClient } from "@/lib/supabase/server"
+import { deriveWeakAreas, type MasteryRow } from "@/lib/adaptive/recommendation"
 
 export const maxDuration = 30
 
@@ -33,6 +34,25 @@ export async function POST(req: Request) {
       return Response.json({ error: "goal required" }, { status: 400 })
     }
 
+    // Pontos fracos vindos do MODELO do aluno, não do que ele digitou.
+    // Antes `weakAreas` era só um campo de texto livre (plan-builder.tsx:43),
+    // então o plano não refletia o que o aluno de fato errou. Agora a
+    // evidência acumulada em topic_mastery entra na geração — é o ponto em
+    // que a adaptação vira uma ação real do produto.
+    const { data: masteryData } = await supabase
+      .from("topic_mastery")
+      .select("subject, topic, box, times_seen, times_correct, last_seen, next_review")
+      .eq("user_id", user.id)
+      .limit(200)
+
+    const derived = deriveWeakAreas((masteryData ?? []) as MasteryRow[])
+    const declared: string[] = Array.isArray(weakAreas)
+      ? weakAreas.filter((w: unknown): w is string => typeof w === "string" && w.trim().length > 0)
+      : []
+
+    // Evidência primeiro, depois o que o aluno declarou. Sem duplicar.
+    const effectiveWeakAreas = [...derived, ...declared.filter((d) => !derived.includes(d))]
+
     const { object } = await generateObject({
       model: openai("gpt-4o-mini"),
       schema: planSchema,
@@ -61,12 +81,18 @@ Title e goal devem refletir o que o aluno pediu. Tudo em português brasileiro.`
 Objetivo: ${goal}
 Série do aluno: ${gradeLevel || "não informada"}
 Quantidade de dias: ${days || 7}
-${weakAreas && weakAreas.length > 0 ? `Pontos fracos detectados recentemente: ${weakAreas.join(", ")}` : "Sem pontos fracos conhecidos."}`,
+${
+            effectiveWeakAreas.length > 0
+              ? `Pontos fracos detectados pelo sistema a partir do desempenho real do aluno (priorize estes): ${effectiveWeakAreas.join(", ")}`
+              : "Sem pontos fracos conhecidos ainda."
+          }`,
         },
       ],
     })
 
-    return Response.json({ plan: object })
+    // Devolve o que guiou a geração, pra UI poder mostrar ao aluno por que
+    // o plano ficou assim.
+    return Response.json({ plan: object, weakAreasUsed: effectiveWeakAreas })
   } catch (error) {
     console.error("[study-plan/generate] error:", error)
     return Response.json({ error: "Falha ao gerar o plano" }, { status: 500 })

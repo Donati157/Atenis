@@ -7,6 +7,58 @@
 
 ---
 
+## Fase de produto adaptativo — estado em 2026-09-25
+
+### Validado contra o banco REAL
+
+O sandbox passou a alcançar o Supabase nesta sessão (antes era `NXDOMAIN`),
+então estas verificações são empíricas, não revisão de código:
+
+| Verificação | Resultado |
+|---|---|
+| `auth.uid()` é NULL sob service role | **PASS** — `is_super_admin()` devolveu `null`, não `false`. Era a suposição mais arriscada da 032: se fosse não-nulo, o trigger zeraria a própria evidência do servidor e o ciclo morreria em silêncio. |
+| `correct=true` persiste quando escrito por service role | **PASS** |
+| `learning_topic_state` existe? | **Não** — a 032 está integralmente não aplicada |
+| 7 invariantes P0 contra o código atual | **7/7 PASS** (build local servido + banco real) |
+| As 4 contas reais têm `onboarding_completed_at` | **PASS** — `desprotegidos=0` |
+
+### Vulnerabilidades do ciclo adaptativo — confirmadas ABERTAS hoje
+
+`scripts/verify-adaptive-cycle.mjs` rodado contra produção deu **9/13**, e os
+4 FAILs são exatamente o que a 032 fecha:
+
+| Invariante | Estado hoje | Evidência |
+|---|---|---|
+| `MASTERY_NOT_CLIENT_WRITABLE` | **FAIL** | Aluno gravou `box:5, times_seen:99` direto em `topic_mastery` |
+| `CLIENT_CANNOT_CLAIM_CORRECT` | **FAIL** | `correct:true` do cliente persistiu |
+| `CLIENT_EVIDENCE_KEY_STRIPPED` | **FAIL** | `evidence_key` do cliente foi mantida |
+| `EVIDENCE_REPLAY_IS_IDEMPOTENT` | **FAIL** | Replay contou 2×: `times_seen 100→101` |
+
+### Revisão da 032 — dois vetores encontrados e fechados
+
+1. **Índice único global.** Era `unique (metadata->>'evidence_key')` sem escopo.
+   O aluno A poderia inserir uma linha carregando a `evidence_key` do aluno B,
+   e a evidência real de B passaria a ser tratada como replay — congelando o
+   modelo dele. Corrigido para `(user_id, metadata->>'evidence_key')`.
+2. **Auto-envenenamento de chave.** O aluno podia pré-inserir telemetria com a
+   `evidence_key` de uma evidência futura sua. O trigger agora também remove
+   `evidence_key` de escrita de cliente (`metadata - 'evidence_key'`).
+
+### Gap encontrado no provisionamento
+
+`scripts/provision-accounts.mjs` não marcava `onboarding_completed_at`, então
+**contas futuras** provisionadas por ele nasceriam auto-promovíveis via
+`apply_signup_intent`. Corrigido. As 4 contas atuais já estavam protegidas
+pelo backfill da 028 — verificado, não suposto.
+
+### Pendente
+
+`032` **não aplicada** e deploy **não feito** — aplicar DDL exige
+`DATABASE_URL`, que não está no `.env.local`. Comando único:
+`zsh scripts/ship-v1.sh`.
+
+---
+
 ## Estado da execução P0
 
 ### Migrations no banco real — todas APPLIED

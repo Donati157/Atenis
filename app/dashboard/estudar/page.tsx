@@ -11,6 +11,7 @@ import Link from "next/link"
 import { ArrowLeft } from "lucide-react"
 import { createClient } from "@/lib/supabase/server"
 import { StudySession } from "@/components/study-session"
+import { DEFAULT_DATASET, findDataset } from "@/lib/vnext/datasets/registry"
 
 export const dynamic = "force-dynamic"
 
@@ -32,7 +33,19 @@ function mapGrade(gradeLevel: string | null | undefined): {
   return map[gradeLevel] ?? {}
 }
 
-export default async function EstudarPage() {
+export default async function EstudarPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ topic?: string; subject?: string }>
+}) {
+  const params = await searchParams
+  // Tópico vem da URL. A recomendação adaptativa aponta pra cá com o
+  // tópico prioritário (/api/adaptive/next-step devolve o href), então o
+  // "próximo passo" deixa de ser um card decorativo e vira navegação real.
+  // Sem query param, cai no dataset padrão.
+  const requested = params.topic ? findDataset(params.topic) : null
+  const dataset = requested ?? DEFAULT_DATASET
+
   const supabase = await createClient()
   const {
     data: { user },
@@ -66,16 +79,21 @@ export default async function EstudarPage() {
             Voltar ao painel
           </Link>
           <span className="text-xs text-muted-foreground">
-            Sessão guiada · beta
+            Sessão guiada · {dataset.label}
           </span>
         </div>
       </header>
       <StudySession
         studentName={studentName}
-        subject="matematica"
-        grade={grade}
+        subject={dataset.subject}
+        // A série vem do dataset, não do perfil: o selector filtra grade de
+        // forma dura (questions/selector.ts:52-60), então mandar a série real
+        // de um aluno do 8º ano num dataset de EM01 fazia a sessão abortar
+        // com "question-unavailable". Enquanto não houver dataset por série,
+        // usar a do dataset é o que mantém a sessão funcionando.
+        grade={dataset.grade}
         schoolStage={schoolStage}
-        topic="funcao-quadratica"
+        topic={dataset.topic}
       />
     </div>
   )

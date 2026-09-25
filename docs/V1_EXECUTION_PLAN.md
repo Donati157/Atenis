@@ -3,6 +3,35 @@
 Derivado de [`V1_AUDIT.md`](./V1_AUDIT.md). Cada item é concreto e verificável.
 Formato: **o que fazer** → **como verificar que ficou pronto**.
 
+## Fechamento da V1 — um comando
+
+```bash
+cd ~/Documents/Claude/Projects/Atenis && zsh scripts/ship-v1.sh
+```
+
+Faz, em ordem e abortando na primeira falha: checks locais (tsc, vitest,
+build) → aplica **somente** a `032` → deploy de produção → 7 invariantes P0
+contra produção → 13 invariantes do ciclo adaptativo. Só imprime
+`V1 STATUS: READY` se as quatro etapas passarem.
+
+Migration e código são acoplados nas **duas** direções, por isso o mesmo
+script faz os dois sem intervalo:
+
+- **Código sem 032:** `learning_topic_state` não existe → o
+  `SupabaseLearningStore` não persiste e, como `priorState` saiu do contrato,
+  a Sessão Guiada trava em `diagnose`. Regressão dura.
+- **032 sem código:** o handler antigo escreve `topic_mastery` com o client do
+  usuário, que a 032 acabou de revogar → o chat para de registrar domínio.
+
+Os validadores criam usuários temporários próprios e os apagam no fim — não
+pedem senha de conta real e não tocam em dado existente.
+
+**Estado em 2026-09-25:** tsc 0 erros, **611 testes** (58 do ciclo
+adaptativo), build exit 0, **7/7 P0 PASS** contra o código atual.
+`032` não aplicada, deploy não feito.
+
+---
+
 **Estado em 2026-09-24 — P0 FECHADO.**
 
 - Banco real: `027`, `028`, `029`, `030` e `031` **APPLIED**

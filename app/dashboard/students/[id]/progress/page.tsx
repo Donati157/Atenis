@@ -3,6 +3,12 @@ import { createClient } from "@/lib/supabase/server"
 import { InsightsDashboard } from "@/components/insights/insights-dashboard"
 import { StudentDetailHeader } from "@/components/students/student-detail-header"
 import type { LearningEventRow } from "@/lib/learning-events"
+import { AdaptivePanel, type EvidenceItem } from "@/components/insights/adaptive-panel"
+import {
+  recommendNextStep,
+  summarizeStudent,
+  type MasteryRow,
+} from "@/lib/adaptive/recommendation"
 
 export default async function StudentProgressPage({
   params,
@@ -52,7 +58,31 @@ export default async function StudentProgressPage({
     .order("next_review", { ascending: true })
     .limit(200)
 
+  // Mantém a linha completa (com `id`) porque o InsightsDashboard exige.
+  // As funções de lib/adaptive usam só um subconjunto dos campos.
   const mastery = masteryData ?? []
+  const masteryForCalc = mastery as unknown as MasteryRow[]
+
+  // Evidências avaliadas (as que têm veredito). Conversa solta não entra.
+  const { data: evidenceData } = await supabase
+    .from("learning_events")
+    .select("subject, topic, correct, created_at, metadata")
+    .eq("user_id", id)
+    .not("correct", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(20)
+
+  const recentEvidence = (evidenceData ?? []) as EvidenceItem[]
+  const evidenceForCalc = recentEvidence.map((e) => ({
+    kind: "exercise_answer",
+    subject: e.subject,
+    topic: e.topic,
+    correct: e.correct,
+    created_at: e.created_at,
+  }))
+
+  const recommendation = recommendNextStep(masteryForCalc, evidenceForCalc)
+  const summary = summarizeStudent(masteryForCalc, evidenceForCalc)
 
   if (error) {
     console.error("[students/progress] list_events_for_user failed:", error.message)
@@ -95,7 +125,18 @@ export default async function StudentProgressPage({
               )}
             </div>
           ) : (
-            <InsightsDashboard events={list} mastery={mastery} />
+            <div className="space-y-6">
+              {/* Ciclo adaptativo: o que foi observado, o estado do modelo
+                  e a próxima ação — com a justificativa. Vem antes dos
+                  gráficos porque é o que o professor precisa decidir. */}
+              <AdaptivePanel
+                recommendation={recommendation}
+                summary={summary}
+                recentEvidence={recentEvidence}
+                audience="staff"
+              />
+              <InsightsDashboard events={list} mastery={mastery} />
+            </div>
           )}
         </div>
       </div>
