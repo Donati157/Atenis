@@ -192,6 +192,90 @@ export function deriveWeakAreas(mastery: MasteryRow[], limit = 5): string[] {
     .map((r) => `${r.topic} (${r.subject})`)
 }
 
+// ───────────────────────── PRONTIDÃO ─────────────────────────
+// A unidade do Método Atenis é o OBJETIVO, não o cronograma. O que o
+// aluno precisa ver é "quão preparado estou para este objetivo" — não
+// "completei 4 de 7 dias".
+//
+// A prontidão sai de evidência real (caixa Leitner dos tópicos que
+// batem com o objetivo). Sem evidência, devolve null: é melhor dizer
+// "ainda não sei" do que fabricar precisão.
+
+export type ReadinessStatus = "no_evidence" | "building" | "ready"
+
+export interface ObjectiveReadiness {
+  objective: string
+  /** 0..100, ou null quando ainda não há evidência avaliada. */
+  percent: number | null
+  /** Tópicos do modelo que batem com este objetivo. */
+  matchedTopics: MasteryRow[]
+  evidenceCount: number
+  status: ReadinessStatus
+  /** Frase pronta pra UI. Honesta quando não há dado. */
+  label: string
+}
+
+/** Normaliza pra comparar objetivo com tópico: sem acento, minúsculo. */
+function normalizeTopic(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+}
+
+/** Um tópico pertence ao objetivo se um contém o outro, normalizados. */
+function topicMatchesObjective(topic: string, objective: string): boolean {
+  const t = normalizeTopic(topic)
+  const o = normalizeTopic(objective)
+  if (!t || !o) return false
+  return t === o || t.includes(o) || o.includes(t)
+}
+
+/** Limiar de prontidão: caixa 4+ (75%) é "demonstrou domínio". */
+const READY_PERCENT = 75
+
+export function readinessForObjective(
+  mastery: MasteryRow[],
+  objective: string,
+  evidence: EvidenceRow[] = [],
+): ObjectiveReadiness {
+  const matched = mastery.filter((m) => topicMatchesObjective(m.topic, objective))
+  const relevantEvidence = evidence.filter(
+    (e) => e.correct !== null && e.topic && topicMatchesObjective(e.topic, objective),
+  )
+
+  if (matched.length === 0) {
+    return {
+      objective,
+      percent: null,
+      matchedTopics: [],
+      evidenceCount: relevantEvidence.length,
+      status: "no_evidence",
+      label: "Ainda não há evidências suficientes para medir sua prontidão.",
+    }
+  }
+
+  // Média simples do domínio dos tópicos que compõem o objetivo.
+  const sum = matched.reduce((acc, m) => acc + masteryPercent(m.box), 0)
+  const percent = Math.round(sum / matched.length)
+  const attempts = matched.reduce((acc, m) => acc + m.times_seen, 0)
+
+  return {
+    objective,
+    percent,
+    matchedTopics: matched,
+    evidenceCount: relevantEvidence.length || attempts,
+    status: percent >= READY_PERCENT ? "ready" : "building",
+    label:
+      percent >= READY_PERCENT
+        ? `Você demonstrou domínio deste objetivo (${percent}%).`
+        : `Você está ${percent}% preparado para este objetivo.`,
+  }
+}
+
 /** Resumo para a visão do professor. Sem números inventados. */
 export interface StudentSnapshot {
   strengths: MasteryRow[]

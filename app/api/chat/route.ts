@@ -19,9 +19,18 @@ import {
   type SubSubjectId,
 } from "@/lib/subjects"
 import { VOICE_PROMPT } from "@/lib/voice"
-import { TEACHING_METHODS_PROMPT, PROVA_MODE_PROMPT } from "@/lib/teaching-methods"
+import { TEACHING_METHODS_PROMPT } from "@/lib/teaching-methods"
 import { createClient } from "@/lib/supabase/server"
 import { recordEvidence } from "@/lib/adaptive/evidence"
+import {
+  derivePhase,
+  phaseInstructionPrompt,
+} from "@/lib/adaptive/pedagogical-phase"
+import { readinessForObjective, type MasteryRow } from "@/lib/adaptive/recommendation"
+import {
+  languageDirectivePrompt,
+  resolveResponseLanguage,
+} from "@/lib/adaptive/response-language"
 
 const GRADE_LABELS: Record<string, string> = {
   "6th_grade": "6º ano (Ensino Fundamental II)",
@@ -193,7 +202,18 @@ REGRAS DE CITAÇÃO E HONESTIDADE:
 DIRETRIZES PEDAGÓGICAS
 ==============================================================================
 
-1. Responda sempre em português brasileiro, a menos que o aluno peça em outro idioma.
+1. **IDIOMA — ESPELHE O ALUNO.** Responda no idioma predominante da mensagem
+   ATUAL do aluno. Se a mensagem for curta ou ambígua ("sim", "ok", "continua"),
+   use o idioma das mensagens recentes da conversa.
+   - "me ajuda a estudar plano cartesiano" → responda em **português**
+   - "Help me study for my Cartesian plane test" → responda em **inglês**
+   - "Necesito estudiar para mi examen" → responda em **espanhol**
+   Se o aluno trocar de idioma no meio da conversa, acompanhe a troca sem
+   pedir confirmação, e siga no novo idioma nas respostas seguintes.
+   **O idioma do MATERIAL não decide o idioma da resposta.** PDF em inglês +
+   pergunta em português → responda em português, preservando os termos do
+   material quando fizer diferença pedagógica. E vice-versa.
+   A resposta INTEIRA segue o idioma escolhido — não só a primeira frase.
 2. Adapte suas explicações ao nível do estudante (BNCC do ano dele).
 3. Use exemplos práticos e didáticos, preferencialmente do contexto brasileiro.
 4. Seja paciente e encorajador.
@@ -343,11 +363,52 @@ ANTES — o que ele acabou de digitar é o que ele quer AGORA.
 
 Você é amigável, paciente e dedicado ao sucesso educacional dos estudantes.`
 
-// Os 3 modos do Atenis:
-//  - "fast"   ⚡ Rápido  → resposta direta, sem persona (IA comum)
-//  - "atenis" 🧠 Atenis  → ensino adaptativo completo (default)
-//  - "prova"  🏆 Prova   → foco em performance acadêmica (Atenis + Modo Prova)
-type ChatMode = "fast" | "atenis" | "prova"
+/**
+ * Camada de ESCOPO do objetivo.
+ *
+ * Sem isso, "tenho uma prova de Plano Cartesiano" virava um diagnóstico
+ * genérico de Matemática: o modelo subia do conteúdo específico pra
+ * disciplina e começava a perguntar equação do 2º grau, trigonometria etc.
+ *
+ * O objetivo é a unidade do método. Ele delimita o espaço pedagógico —
+ * diagnóstico, exercícios e simulado ficam dentro dele.
+ */
+function objectiveScopePrompt(objective: string): string {
+  return `## OBJETIVO DESTA SESSÃO
+
+O aluno está trabalhando este objetivo específico:
+
+**${objective}**
+
+**REGRA DURA — NÃO GENERALIZE.** Tudo que você fizer nesta sessão fica
+DENTRO deste objetivo: o diagnóstico, os exercícios, o simulado e a
+prontidão que você reporta. NÃO suba pra disciplina inteira. Se o
+objetivo é "Plano Cartesiano", a sessão é sobre Plano Cartesiano — não
+sobre Matemática.
+
+Só toque num tópico fora do objetivo se um ERRO do aluno mostrar que ele
+é o bloqueio real — e nesse caso diga explicitamente por que está
+voltando ("você errou o sinal da coordenada; isso é number line, vamos
+firmar isso antes").
+
+O objetivo já está definido. NÃO pergunte de novo qual é, NÃO peça a
+série (você já a recebeu) e NÃO exija data de prova.
+
+Quando registrar domínio com a ferramenta record_mastery, use um "topic"
+consistente com este objetivo, pra que a prontidão medida seja a
+prontidão PARA ELE.`
+}
+
+// Os modos do Atenis:
+//  - "atenis" → Método Atenis completo (default; é o produto)
+//  - "fast"   → resposta direta sem persona. Não aparece na UI; mantido
+//               porque clientes antigos ainda mandam vanillaMode.
+//
+// O modo "prova" FOI REMOVIDO. Ele existia como alternativa ao "atenis" e
+// empilhava PROVA_MODE_PROMPT por cima, duplicando a jornada do método. Mas
+// simulado não é um modo concorrente — é a verificação de prontidão DENTRO
+// do método (ver "4. SIMULADO" em lib/teaching-methods.ts).
+type ChatMode = "fast" | "atenis"
 
 interface ChatRequestBody {
   messages: UIMessage[]
@@ -357,6 +418,10 @@ interface ChatRequestBody {
   corrector?: CorrectorId | null
   threadId?: string | null
   mode?: ChatMode
+  // Objetivo de aprendizagem da sessão ("Plano Cartesiano"). É ele que
+  // delimita o escopo pedagógico — o método não deve generalizar pra
+  // disciplina inteira.
+  objective?: string | null
   // Compat: clientes antigos podem mandar vanillaMode. true ≡ mode "fast".
   vanillaMode?: boolean
 }
@@ -537,13 +602,14 @@ export async function POST(req: Request) {
     threadId: incomingThreadId,
     mode: incomingMode,
     vanillaMode,
+    objective,
   }: ChatRequestBody = await req.json()
 
   // Filtra anexos incompatíveis com OpenAI antes de qualquer outra coisa.
   const messages = sanitizeMessagesForOpenAI(rawMessages)
 
   // Resolve o modo (com compat pro vanillaMode antigo).
-  const mode: ChatMode = incomingMode ?? (vanillaMode ? "fast" : "atenis")
+  const mode: ChatMode = incomingMode === "fast" || vanillaMode ? "fast" : "atenis"
   const isFast = mode === "fast"
 
   // Série e nome do aluno pra injetar no prompt. Falha aqui não é fatal —
@@ -566,6 +632,9 @@ export async function POST(req: Request) {
   // Se ainda não existe na tabela, cria. Salva a mensagem mais recente do
   // aluno. Se o user não está logado, pula tudo silenciosamente.
   let threadId: string | null = incomingThreadId ?? null
+  // Objetivo efetivo da sessão: o que o cliente mandou, ou — na primeira
+  // mensagem — a própria fala do aluno. É ele que delimita o escopo.
+  let resolvedObjective: string | null = objective?.trim() || null
   if (userId && threadId) {
     // Tenta criar — se id já existe, é a 2ª+ msg da mesma conversa: ignora.
     const lastUser = [...messages].reverse().find((m) => m.role === "user")
@@ -579,18 +648,39 @@ export async function POST(req: Request) {
       ? firstText.slice(0, 60) + (firstText.length > 60 ? "…" : "")
       : "Nova conversa"
 
-    await supabase.from("chat_threads").upsert(
-      {
-        id: threadId,
-        user_id: userId,
-        title,
-        subject: subject ?? null,
-        sub_subject: subSubject ?? null,
-        exam_prep: examPrep ?? null,
-        corrector: corrector ?? null,
-      },
-      { onConflict: "id", ignoreDuplicates: true },
-    )
+    // O objetivo da sessão é a primeira coisa que o aluno diz. Não há
+    // wizard nem pergunta extra: a primeira mensagem JÁ é a declaração do
+    // objetivo ("tenho uma prova sobre Plano Cartesiano"). Fica gravado na
+    // thread pra sobreviver ao refresh e pra prontidão ter a que se referir.
+    resolvedObjective =
+      (objective && objective.trim()) || (firstText ? firstText.slice(0, 200) : null)
+
+    const threadRow = {
+      id: threadId,
+      user_id: userId,
+      title,
+      subject: subject ?? null,
+      sub_subject: subSubject ?? null,
+      exam_prep: examPrep ?? null,
+      corrector: corrector ?? null,
+    }
+
+    const { error: threadError } = await supabase
+      .from("chat_threads")
+      .upsert(
+        { ...threadRow, objective: resolvedObjective },
+        { onConflict: "id", ignoreDuplicates: true },
+      )
+
+    // Degradação graciosa: se a migration 033 ainda não rodou, a coluna
+    // `objective` não existe e o upsert falha inteiro — o que deixaria o
+    // aluno sem thread nenhuma. Nesse caso grava sem o objetivo: a conversa
+    // funciona, só não há prontidão por objetivo até a 033 ser aplicada.
+    if (threadError?.code === "PGRST204" || /objective/i.test(threadError?.message ?? "")) {
+      await supabase
+        .from("chat_threads")
+        .upsert(threadRow, { onConflict: "id", ignoreDuplicates: true })
+    }
 
     // Persiste só a última mensagem do user — as anteriores já foram salvas
     // em requests passadas neste thread.
@@ -622,8 +712,45 @@ export async function POST(req: Request) {
         TEACHING_METHODS_PROMPT,
       ]
   if (!isFast) {
-    // Modo Prova: força o foco de performance em cima do stack Atenis.
-    if (mode === "prova") systemParts.push(PROVA_MODE_PROMPT)
+    // Objetivo da sessão: delimita o escopo. Vem antes da memória pra que
+    // o modelo leia o alvo antes do histórico.
+    if (resolvedObjective) {
+      systemParts.push(objectiveScopePrompt(resolvedObjective))
+    }
+
+    // FASE PEDAGÓGICA — derivada no servidor a partir de evidência real.
+    // É o que impede o modelo de pular diagnóstico e prática: ele recebe a
+    // fase já decidida, não escolhe. Sem isso, com objetivo específico e
+    // zero evidência, ele dava aula genérica (bug observado em teste real).
+    if (userId) {
+      try {
+        const { data: masteryRows } = await supabase
+          .from("topic_mastery")
+          .select("subject, topic, box, times_seen, times_correct, last_seen, next_review")
+          .eq("user_id", userId)
+          .limit(200)
+
+        const mastery = (masteryRows ?? []) as MasteryRow[]
+        // Reusa o mesmo casamento objetivo↔tópico da prontidão, pra que a
+        // fase e a barra de prontidão nunca discordem.
+        const matched = resolvedObjective
+          ? readinessForObjective(mastery, resolvedObjective).matchedTopics
+          : []
+
+        // A evidência do objetivo é derivada de `matched` dentro de
+        // derivePhase: se nenhum tópico casa com o objetivo, a contagem é
+        // zero mesmo que o aluno tenha evidência de outros assuntos —
+        // objetivo novo exige diagnóstico novo.
+        const decision = derivePhase({
+          objective: resolvedObjective,
+          matchedMastery: matched,
+        })
+        systemParts.push(phaseInstructionPrompt(decision))
+      } catch {
+        // Sem fase derivada o método ainda funciona pelo prompt geral —
+        // só perde a garantia de não pular etapa. Não derruba a resposta.
+      }
+    }
     if (userId) {
       const mem = await recentThreadsSummary(supabase, userId, threadId)
       if (mem) systemParts.push(mem)
@@ -636,6 +763,27 @@ export async function POST(req: Request) {
     }
     if (examPrep && EXAM_PROMPTS[examPrep]) systemParts.push(EXAM_PROMPTS[examPrep])
     if (corrector && CORRECTOR_PROMPTS[corrector]) systemParts.push(CORRECTOR_PROMPTS[corrector])
+  }
+
+  // IDIOMA — decidido no servidor e injetado como ÚLTIMA camada.
+  //
+  // Precisa ser a última porque todas as anteriores são escritas em
+  // português (o método tem ~600 linhas em PT, com frases-modelo literais).
+  // Testado em produção: só instruir "espelhe o idioma do aluno" no
+  // BASE_SYSTEM não vencia esse viés — pergunta em inglês voltava em
+  // português. Com a diretiva explícita no fim, vence.
+  const userTexts = messages
+    .filter((m) => m.role === "user")
+    .map((m) =>
+      m.parts
+        .filter((p): p is { type: "text"; text: string } => p.type === "text")
+        .map((p) => p.text)
+        .join(" "),
+    )
+    .filter((t) => t.trim().length > 0)
+  const responseLanguage = resolveResponseLanguage(userTexts)
+  if (responseLanguage) {
+    systemParts.push(languageDirectivePrompt(responseLanguage))
   }
 
   // Tool de coleta de domínio (memória acadêmica). Só faz sentido com

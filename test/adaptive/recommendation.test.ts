@@ -9,6 +9,7 @@ import {
   recommendNextStep,
   deriveWeakAreas,
   summarizeStudent,
+  readinessForObjective,
   type MasteryRow,
   type EvidenceRow,
 } from "../../lib/adaptive/recommendation"
@@ -180,5 +181,75 @@ describe("summarizeStudent", () => {
     expect(s.strengths).toEqual([])
     expect(s.struggles).toEqual([])
     expect(s.evaluatedEvidence).toBe(0)
+  })
+})
+
+describe("readinessForObjective", () => {
+  it("sem evidência não inventa porcentagem", () => {
+    const r = readinessForObjective([], "Plano Cartesiano")
+    expect(r.percent).toBeNull()
+    expect(r.status).toBe("no_evidence")
+    expect(r.label).toMatch(/não há evidências suficientes/i)
+  })
+
+  it("tópico não relacionado não conta pro objetivo", () => {
+    const r = readinessForObjective(
+      [row({ topic: "trigonometria", box: 5 })],
+      "Plano Cartesiano",
+    )
+    expect(r.percent).toBeNull()
+    expect(r.matchedTopics).toHaveLength(0)
+  })
+
+  it("casa tópico com objetivo ignorando acento e caixa", () => {
+    const r = readinessForObjective(
+      [row({ topic: "plano cartesiano", box: 2 })],
+      "Plano Cartesiano",
+    )
+    expect(r.matchedTopics).toHaveLength(1)
+    expect(r.percent).toBe(40)
+    expect(r.status).toBe("building")
+  })
+
+  it("casa quando o tópico é mais específico que o objetivo", () => {
+    const r = readinessForObjective(
+      [row({ topic: "plano cartesiano quadrantes", box: 3 })],
+      "plano cartesiano",
+    )
+    expect(r.matchedTopics).toHaveLength(1)
+  })
+
+  it("média entre os tópicos do objetivo", () => {
+    const r = readinessForObjective(
+      [
+        row({ topic: "plano cartesiano", box: 5 }),
+        row({ topic: "plano cartesiano pontos", box: 1 }),
+      ],
+      "plano cartesiano",
+    )
+    // (100 + 20) / 2 = 60
+    expect(r.percent).toBe(60)
+    expect(r.status).toBe("building")
+  })
+
+  it("caixa alta marca prontidão", () => {
+    const r = readinessForObjective(
+      [row({ topic: "plano cartesiano", box: 4 })],
+      "Plano Cartesiano",
+    )
+    expect(r.percent).toBe(80)
+    expect(r.status).toBe("ready")
+    expect(r.label).toMatch(/demonstrou domínio/i)
+  })
+
+  it("é determinístico", () => {
+    const rows = [
+      row({ topic: "plano cartesiano", box: 3 }),
+      row({ topic: "plano cartesiano eixos", box: 2 }),
+    ]
+    const a = readinessForObjective(rows, "plano cartesiano")
+    const b = readinessForObjective([...rows].reverse(), "plano cartesiano")
+    expect(a.percent).toBe(b.percent)
+    expect(a.label).toBe(b.label)
   })
 })

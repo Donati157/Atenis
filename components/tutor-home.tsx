@@ -110,9 +110,12 @@ export function TutorHome({ userName, userEmail, userRole }: Props) {
                 <Calendar className="h-5 w-5 text-accent" />
                 Seu plano de hoje
               </CardTitle>
-              <Badge variant="default">
-                Dia {plan.current_day} de {plan.days.length}
-              </Badge>
+              {/* O badge "Dia X de Y" foi removido daqui de propósito: a
+                  unidade do Método Atenis é o OBJETIVO e a prontidão para
+                  ele, não a posição num cronograma. O plano continua
+                  existindo como ferramenta (ver /dashboard/plan), só não
+                  dita mais como o aluno lê o próprio progresso. */}
+              <Badge variant="secondary">{today.subject}</Badge>
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -153,17 +156,19 @@ export function TutorHome({ userName, userEmail, userRole }: Props) {
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
               <Sparkles className="h-5 w-5 text-accent" />
-              Comece com um plano
+              O que você quer dominar?
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-sm text-muted-foreground">
-              Me fale seu objetivo (ENEM, vestibular, prova de inglês) e a IA monta um plano
-              personalizado dia a dia.
+              Diga o conteúdo ou a prova — por exemplo &ldquo;tenho uma prova
+              sobre Plano Cartesiano&rdquo;. Se tiver o guia de estudos, a
+              lista de exercícios ou uma foto do caderno, anexe: o Atenis usa
+              o material pra entender o que realmente cai.
             </p>
-            <Button asChild>
-              <Link href="/dashboard/plan/new">Criar plano com IA</Link>
-            </Button>
+            <p className="text-xs text-muted-foreground">
+              É só escrever aqui embaixo. Eu já sei a sua série.
+            </p>
           </CardContent>
         </Card>
       )}

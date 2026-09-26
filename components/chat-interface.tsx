@@ -19,6 +19,7 @@ import { createClient } from "@/lib/supabase/client"
 import { logLearningEvent } from "@/lib/learning-events"
 import { getDisplayName } from "@/lib/display-name"
 import { TutorHome } from "@/components/tutor-home"
+import { ObjectiveBar } from "@/components/objective-bar"
 import {
   SUBJECTS,
   EXAM_PREPS,
@@ -248,7 +249,7 @@ interface ChatInterfaceProps {
   chatKey: string
   threadId: string | null
   seedPrompt?: string | null
-  mode: "fast" | "atenis" | "prova"
+  mode: "fast" | "atenis"
   onThreadCreated?: (id: string) => void
   userName?: string
   userEmail?: string | null
@@ -628,11 +629,15 @@ export function ChatInterface({
               ⚡ Modo Rápido (resposta direta)
             </span>
           )}
-          {mode === "prova" && (
-            <span className="inline-flex items-center gap-2 rounded-full border border-accent/50 bg-accent/10 px-3 py-1 text-xs text-accent font-medium">
-              🏆 Modo Prova (foco em performance)
-            </span>
-          )}
+        </div>
+      )}
+
+      {/* Objetivo + prontidão. Só aparece quando a sessão tem objetivo —
+          ou seja, depois da primeira mensagem do aluno. É o que orienta o
+          aluno no lugar do antigo "Dia X de Y". */}
+      {effectiveThreadId && messages.length > 0 && (
+        <div className="px-4 pt-3">
+          <ObjectiveBar threadId={effectiveThreadId} refreshKey={messages.length} />
         </div>
       )}
 

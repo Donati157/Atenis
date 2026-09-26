@@ -39,6 +39,7 @@
     "react-markdown": "^9.0.3",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.0",
+    "stripe": "^22.6.2",
     "tailwind-merge": "^2.6.0",
     "zod": "^4.3.6"
   },

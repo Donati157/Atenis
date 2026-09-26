@@ -24,6 +24,7 @@ import {
   type SubSubjectId,
 } from "@/lib/subjects"
 import {
+  CreditCard,
   LogOut,
   Home,
   Menu,
@@ -40,38 +41,18 @@ import {
   Compass,
   MessageSquare,
   Trash2,
-  Sparkles,
   Brain,
-  Trophy,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { sidebarNav } from "@/lib/navigation/sidebar"
 
-// Os 3 modos suportados no backend. O frontend só expõe seletor pra
-// super-admin (Método/Prova). Aluno comum fica sempre em "atenis".
-// "fast" segue suportado pra eventual reativação futura, mas hoje não
-// aparece no UI.
-export type ChatMode = "fast" | "atenis" | "prova"
-
-// Modos visíveis no seletor (só super-admin enxerga esse seletor).
-const ADMIN_MODES: Array<{
-  id: ChatMode
-  label: string
-  icon: typeof Sparkles
-  title: string
-}> = [
-  {
-    id: "atenis",
-    label: "Método",
-    icon: Sparkles,
-    title: "Método Atenis: aluno define um objetivo (qualquer um), IA faz diagnóstica ativa e conduz aprendizado adaptativo.",
-  },
-  {
-    id: "prova",
-    label: "Prova",
-    icon: Trophy,
-    title: "Modo Prova: foco em performance acadêmica — estilo ENEM/AP, análise de erro rigorosa e pressão de prova.",
-  },
-]
+// "atenis" é o Método Atenis — o produto. "fast" (resposta direta, sem
+// persona) segue suportado no backend mas não aparece na UI.
+//
+// O modo "prova" FOI REMOVIDO junto com o seletor "Método | Prova". Ele
+// apresentava simulado e método como escolhas concorrentes, o que é um erro
+// de modelo mental: o simulado é a verificação de prontidão DENTRO do método.
+export type ChatMode = "fast" | "atenis"
 
 interface ChatDashboardProps {
   user: User
@@ -120,7 +101,8 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
       : String(Date.now())
   const [threadId, setThreadId] = useState<string | null>(null)
   const [seedPrompt, setSeedPrompt] = useState<string | null>(null)
-  const [mode, setMode] = useState<ChatMode>("atenis")
+  // Sempre Método Atenis. Não há mais seletor de modo.
+  const mode: ChatMode = "atenis"
   const [threads, setThreads] = useState<
     Array<{ id: string; title: string; subject: string | null; exam_prep: string | null; updated_at: string }>
   >([])
@@ -294,12 +276,11 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
   const displayName = profile?.full_name || user.email || "Estudante"
   const gradeLabel = profile?.grade_level ? GRADE_LABELS[profile.grade_level] : null
   const roleLabel = profile?.role ? ROLE_LABELS[profile.role] : null
-  const isStaff =
-    profile?.role === "professor" ||
-    profile?.role === "leadership" ||
-    profile?.role === "admin"
-  const isAdminOrLeader =
-    profile?.role === "admin" || profile?.role === "leadership"
+  // Visibilidade da sidebar vem de uma funcao pura testavel, nao de
+  // booleanos espalhados pelo JSX (ver lib/navigation/sidebar.ts).
+  const nav = sidebarNav(profile?.role)
+  const isStaff = nav.isStaff
+  const isAdminOrLeader = nav.isAdminOrLeader
 
   return (
     <div
@@ -345,50 +326,21 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
             </button>
           </div>
           <div className="flex items-center gap-1 sm:gap-2">
-            {/* Seletor de modo: SÓ super-admin vê. Aluno comum fica
-                sempre em "atenis" (Modo Atenis padrão). */}
-            {isSuperAdmin(user.id) && (
-              <div
-                className="inline-flex items-center rounded-lg border border-border/60 bg-card/50 p-0.5"
-                role="group"
-                aria-label="Modo"
-              >
-                {ADMIN_MODES.map((m) => {
-                  const Icon = m.icon
-                  const active = mode === m.id
-                  return (
-                    <button
-                      key={m.id}
-                      onClick={() => setMode(m.id)}
-                      title={m.title}
-                      aria-pressed={active}
-                      className={cn(
-                        "inline-flex items-center gap-1.5 rounded-md px-2 sm:px-2.5 py-1.5 text-xs font-medium transition-colors",
-                        active
-                          ? "bg-accent text-accent-foreground shadow-sm"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      <Icon className="h-3.5 w-3.5 shrink-0" />
-                      <span className="hidden md:inline">{m.label}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
 
-            {/* Nova conversa: texto em sm+, só ícone em mobile */}
+            {/* Ação principal: texto em sm+, só ícone em mobile.
+                Pro aluno é "Novo objetivo" — ele inicia algo que quer
+                dominar, não um chat. Backend segue criando chat_thread. */}
             <Button variant="outline" size="sm" className="hidden sm:inline-flex" onClick={newChat}>
               <Plus className="h-4 w-4" />
-              Nova conversa
+              {nav.primaryActionLabel}
             </Button>
             <Button
               variant="ghost"
               size="icon"
               className="sm:hidden"
               onClick={newChat}
-              aria-label="Nova conversa"
-              title="Nova conversa"
+              aria-label={nav.primaryActionLabel}
+              title={nav.primaryActionLabel}
             >
               <Plus className="h-4 w-4" />
             </Button>
@@ -433,10 +385,10 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
               onClick={newChat}
             >
               <Plus className="h-4 w-4" />
-              Nova conversa
+              {nav.primaryActionLabel}
             </Button>
 
-            {isStaff && (
+            {nav.showGestao && (
               <div className="mb-6">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1 flex items-center gap-1.5">
                   <Shield className="h-3 w-3" />
@@ -492,6 +444,12 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
               </div>
             )}
 
+            {/* "Meu tutor" (Sessão guiada / Trilha / Insights) agora é só
+                pra staff. Pro aluno essa navegação contradizia o produto:
+                a própria conversa JÁ executa o Método Atenis, "Trilha"
+                reforça cronograma e "Insights" não é destino da V1 do aluno.
+                As rotas continuam existindo — só saíram do menu do aluno. */}
+            {nav.showMeuTutor && (
             <div className="mb-6">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1">
                 Meu tutor
@@ -523,6 +481,7 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
                 </Link>
               </div>
             </div>
+            )}
 
             {dueTopics.length > 0 && (
               <div className="mb-6">
@@ -561,12 +520,12 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
             <div className="mb-6">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1 flex items-center gap-1.5">
                 <MessageSquare className="h-3 w-3" />
-                Conversas
+                {nav.threadsLabel}
               </h3>
               <div className="space-y-1 max-h-64 overflow-y-auto pr-1">
                 {threads.length === 0 ? (
                   <p className="text-xs text-muted-foreground/70 px-3 py-2">
-                    Suas conversas aparecem aqui.
+                    {nav.threadsEmptyLabel}
                   </p>
                 ) : (
                   threads.map((t) => {
@@ -604,6 +563,13 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
             </div>
 
 
+            {/* "Matérias" saiu da navegação do ALUNO. O ponto de entrada
+                dele é o OBJETIVO ("tenho uma prova sobre Plano Cartesiano"),
+                não a taxonomia escolar — ele não precisa passar por
+                Matemática → Plano Cartesiano pra começar. A matéria continua
+                existindo como contexto interno (SUBJECTS, subject nos
+                prompts, classificação no banco) e no menu de staff. */}
+            {nav.showMaterias && (
             <div className="mb-6">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1">
                 Matérias
@@ -651,6 +617,8 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
               </div>
             </div>
 
+            )}
+
             <div className="mb-6">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1">
                 Preparação
@@ -696,14 +664,36 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
               </div>
             </div>
 
+            {/* CONTA — plano, ajuda e sair. Entrada discreta: a sidebar não
+                vira vitrine. O estado real da assinatura fica na página, que
+                lê do banco. */}
             <div className="mt-auto border-t border-border/50 pt-4 space-y-3">
-              <Link
-                href="/ajuda"
-                className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
-              >
-                <HelpCircle className="h-4 w-4" />
-                <span>Ajuda &amp; FAQ</span>
-              </Link>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground px-1">
+                Conta
+              </h3>
+              <div className="space-y-1">
+                <Link
+                  href="/dashboard/plano"
+                  className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
+                >
+                  <CreditCard className="h-4 w-4" />
+                  <span>Plano</span>
+                </Link>
+                <Link
+                  href="/ajuda"
+                  className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                  <span>Ajuda &amp; FAQ</span>
+                </Link>
+                <button
+                  onClick={handleLogout}
+                  className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>Sair</span>
+                </button>
+              </div>
               <div className="text-xs text-muted-foreground space-y-0.5">
                 {roleLabel && (
                   <p className="font-medium text-foreground/80">
