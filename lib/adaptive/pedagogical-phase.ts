@@ -199,7 +199,22 @@ export function derivePhase(args: {
  * É isso que impede o modelo de pular etapa: ele recebe a fase já decidida
  * pelo servidor e o que pode/não pode fazer nela.
  */
-export function phaseInstructionPrompt(decision: PhaseDecision): string {
+export interface PhaseInstructionOptions {
+  /**
+   * `true` quando a última mensagem do aluno é só continuidade ("sim", "ok",
+   * "vamos") — ou seja, ele AINDA NÃO respondeu a questão pendente.
+   *
+   * Observado em teste real: o tutor perguntava, o aluno dizia "sim", e o
+   * tutor respondia a própria pergunta ("é uma metáfora porque...") antes de
+   * seguir. Isso destrói o diagnóstico — a medição vira a fala do tutor.
+   */
+  awaitingAnswer?: boolean
+}
+
+export function phaseInstructionPrompt(
+  decision: PhaseDecision,
+  options: PhaseInstructionOptions = {},
+): string {
   const header = `## FASE PEDAGÓGICA DESTA RESPOSTA
 
 O servidor já determinou a fase a partir da evidência real do aluno. Você
@@ -244,7 +259,21 @@ evidência suficiente (${decision.evidenceCount}) pra saber o que ensinar.
 3. Pare aí e espere a resposta.
 
 Se houver material anexado, ancore a questão nele. Use só o trecho mínimo
-necessário; prefira paráfrase ou pergunta conceitual a citar bloco longo.`
+necessário; prefira paráfrase ou pergunta conceitual a citar bloco longo.${
+        options.awaitingAnswer
+          ? `
+
+**ATENÇÃO — O ALUNO AINDA NÃO RESPONDEU.** A última mensagem dele foi só
+concordância ("sim", "ok", "vamos"), não uma resposta à sua questão.
+
+- **NÃO** responda a própria pergunta. **NÃO** revele, confirme ou negue a
+  resposta. Entregar a resposta aqui destrói o diagnóstico: o que o aluno
+  disser depois já não mede mais o que ele sabia.
+- **NÃO** avance pra uma pergunta nova deixando a anterior sem resposta.
+- Reapresente a MESMA questão de forma convidativa e curta, deixando claro
+  que um palpite serve ("não tem problema errar, quero ver como você pensa").`
+          : ""
+      }`
 
     case "teach_practice": {
       const gapList = decision.gaps.map((g) => g.topic).join(", ")

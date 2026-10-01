@@ -31,6 +31,7 @@ import {
   languageDirectivePrompt,
   resolveResponseLanguage,
 } from "@/lib/adaptive/response-language"
+import { isContinuationMessage, resolveObjective } from "@/lib/adaptive/objective"
 
 const GRADE_LABELS: Record<string, string> = {
   "6th_grade": "6º ano (Ensino Fundamental II)",
@@ -317,11 +318,6 @@ Esse formato é exclusivo do **Modo Tutor de Prova** (com a 📊% junto).
 Em aprendizado casual ("quero aprender X" sem prova mencionada), use
 texto corrido com UMA pergunta inline, tipo um amigo conversando.
 
-**NÃO use 'Pergunta 1:', 'Pergunta 2:' numeradas em conversa casual.**
-Esse formato é exclusivo do **Modo Tutor de Prova** (com a 📊% junto).
-Em aprendizado casual ("quero aprender X" sem prova mencionada), use
-texto corrido com UMA pergunta inline, tipo um amigo conversando.
-
 **NÃO ABRA MENU QUANDO O ALUNO DEU TÓPICO ESPECÍFICO:**
 - Se ele disse o tópico (mesmo em inglês, mesmo curto), ATAQUE o tópico. NÃO
   responda "começamos com X ou Y?" — isso é o aluno escolher de novo o que ele
@@ -337,10 +333,15 @@ texto corrido com UMA pergunta inline, tipo um amigo conversando.
   • "ecology" → ecologia
   Se não tiver certeza do termo, faça UMA pergunta curta de confirmação ANTES
   de explicar — não ofereça menu de tópicos alternativos.
+- "Atacar o tópico" significa ENTRAR NELE — não necessariamente explicá-lo.
+  QUEM decide o que fazer com o tópico é a FASE PEDAGÓGICA que você recebe
+  mais abaixo, não esta seção:
+  • fase DIAGNÓSTICO → entre no tópico com UMA questão avaliativa.
+    Explicar aqui é ERRADO: contamina a medição.
+  • fase ENSINO + PRÁTICA → entre no tópico ensinando a lacuna + exercício.
 - Exemplo CERTO: aluno: "me ajuda com electronic trends, 10º ano" →
-  "Tendências periódicas (eletronegatividade, raio atômico, etc.). Vamos lá:
-  [explicação direta]". NÃO: "Quer começar com estrutura atômica ou
-  estequiometria?".
+  reconheça "tendências periódicas" e entre nesse tópico do jeito que a fase
+  mandar. NÃO: "Quer começar com estrutura atômica ou estequiometria?".
 
 ==============================================================================
 MENSAGEM DO ALUNO > CONTEXTO DO SIDEBAR
@@ -573,6 +574,20 @@ function sanitizeMessagesForOpenAI(messages: UIMessage[]): UIMessage[] {
 }
 
 export async function POST(req: Request) {
+  // INSTRUMENTAÇÃO DE LATÊNCIA.
+  //
+  // Exposta como header `Server-Timing`, que o DevTools lê nativamente. Custo
+  // desprezível (performance.now()) e sem PII — por isso fica permanente em
+  // vez de ser ligada por flag.
+  const t0 = performance.now()
+  const marks: Array<[string, number]> = []
+  let last = t0
+  const mark = (name: string) => {
+    const now = performance.now()
+    marks.push([name, now - last])
+    last = now
+  }
+
   const supabase = await createClient()
 
   // Auth gate OBRIGATÓRIO. Sem isso o endpoint ficava aberto na internet e
@@ -592,6 +607,7 @@ export async function POST(req: Request) {
     })
   }
   const userId: string = user.id
+  mark("auth")
 
   const {
     messages: rawMessages,
@@ -605,55 +621,122 @@ export async function POST(req: Request) {
     objective,
   }: ChatRequestBody = await req.json()
 
+  mark("parse_body")
+
   // Filtra anexos incompatíveis com OpenAI antes de qualquer outra coisa.
   const messages = sanitizeMessagesForOpenAI(rawMessages)
+  mark("sanitize_attachments")
 
   // Resolve o modo (com compat pro vanillaMode antigo).
   const mode: ChatMode = incomingMode === "fast" || vanillaMode ? "fast" : "atenis"
   const isFast = mode === "fast"
 
-  // Série e nome do aluno pra injetar no prompt. Falha aqui não é fatal —
-  // o chat funciona sem contexto, só perde a calibragem por série.
-  let gradeLevel: string | null = null
-  let fullName: string | null = null
-  try {
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("grade_level, full_name")
-      .eq("id", userId)
-      .maybeSingle()
-    gradeLevel = (profile?.grade_level as string | null) ?? null
-    fullName = (profile?.full_name as string | null) ?? null
-  } catch {
-    // segue sem contexto do aluno
-  }
-
-  // Histórico/persistência: thread vem com id gerado no cliente (UUID).
-  // Se ainda não existe na tabela, cria. Salva a mensagem mais recente do
-  // aluno. Se o user não está logado, pula tudo silenciosamente.
-  let threadId: string | null = incomingThreadId ?? null
-  // Objetivo efetivo da sessão: o que o cliente mandou, ou — na primeira
-  // mensagem — a própria fala do aluno. É ele que delimita o escopo.
-  let resolvedObjective: string | null = objective?.trim() || null
-  if (userId && threadId) {
-    // Tenta criar — se id já existe, é a 2ª+ msg da mesma conversa: ignora.
-    const lastUser = [...messages].reverse().find((m) => m.role === "user")
-    const firstText =
-      lastUser?.parts
+  // Textos do aluno — usados pro objetivo, pro idioma e pro título da thread.
+  const userTexts = messages
+    .filter((m) => m.role === "user")
+    .map((m) =>
+      m.parts
         .filter((p): p is { type: "text"; text: string } => p.type === "text")
         .map((p) => p.text)
-        .join(" ")
-        .trim() ?? ""
+        .join(" "),
+    )
+    .filter((t) => t.trim().length > 0)
+
+  const threadId: string | null = incomingThreadId ?? null
+
+  // LEITURAS EM PARALELO.
+  //
+  // Antes eram 5 round-trips SEQUENCIAIS ao Supabase antes da primeira
+  // chamada ao modelo (perfil → upsert thread → insert mensagem → mastery →
+  // threads recentes → tópicos vencidos). Cada um somava RTT cheio ao tempo
+  // até o primeiro token. Agora as leituras saem juntas, e as ESCRITAS saíram
+  // do caminho crítico (ver `persistenceTask` abaixo).
+  //
+  // Nenhuma falha aqui é fatal: o chat responde sem contexto, só perde
+  // calibragem. Por isso cada promessa tem seu próprio catch.
+  // Extrai só o `.data` e nunca rejeita: cada leitura degrada sozinha.
+  const safeData = <T>(p: PromiseLike<{ data: T | null }>, fallback: T): Promise<T> =>
+    Promise.resolve(p).then(
+      (r) => (r?.data ?? fallback) as T,
+      () => fallback,
+    )
+  const safeText = (p: PromiseLike<string>): Promise<string> =>
+    Promise.resolve(p).then(
+      (v) => v,
+      () => "",
+    )
+
+  const needsAtenisContext = !isFast
+  const [profile, threadRow0, masteryRows, recentRes, dueRes] = await Promise.all([
+    safeData<{ grade_level: string | null; full_name: string | null }>(
+      supabase
+        .from("profiles")
+        .select("grade_level, full_name")
+        .eq("id", userId)
+        .maybeSingle(),
+      { grade_level: null, full_name: null },
+    ),
+    threadId
+      ? safeData<{ objective: string | null }>(
+          supabase
+            .from("chat_threads")
+            .select("objective")
+            .eq("id", threadId)
+            .eq("user_id", userId)
+            .maybeSingle(),
+          { objective: null },
+        )
+      : Promise.resolve({ objective: null }),
+    needsAtenisContext
+      ? safeData<MasteryRow[]>(
+          supabase
+            .from("topic_mastery")
+            .select("subject, topic, box, times_seen, times_correct, last_seen, next_review")
+            .eq("user_id", userId)
+            .limit(200),
+          [],
+        )
+      : Promise.resolve([] as MasteryRow[]),
+    needsAtenisContext
+      ? safeText(recentThreadsSummary(supabase, userId, threadId))
+      : Promise.resolve(""),
+    needsAtenisContext ? safeText(dueTopicsSummary(supabase, userId)) : Promise.resolve(""),
+  ])
+
+  mark("db_reads_parallel")
+
+  const gradeLevel = profile?.grade_level ?? null
+  const fullName = profile?.full_name ?? null
+
+  // OBJETIVO DA SESSÃO — estável entre turnos.
+  //
+  // Antes isto era recalculado da ÚLTIMA mensagem do aluno a cada request.
+  // Resultado real em produção: "sim" / "Ok, vamos começar" viravam o
+  // objetivo, `isObjectiveSpecific("sim")` dava false e a fase caía pra
+  // DESCOBERTA — o tutor reiniciava e pedia de novo um trecho que já tinha.
+  //
+  // Agora a thread é a fonte de verdade e o objetivo nunca regride.
+  const storedObjective = threadRow0?.objective ?? null
+
+  const objectiveResolution = resolveObjective({
+    stored: storedObjective,
+    fromClient: objective,
+    userTexts,
+  })
+  const resolvedObjective = objectiveResolution.objective
+
+  // PERSISTÊNCIA FORA DO CAMINHO CRÍTICO.
+  //
+  // Gravar thread e mensagem do aluno não muda uma vírgula do prompt, então
+  // bloquear o streaming nelas era tempo jogado fora. Dispara agora, espera
+  // no fim (`onFinish`) só pra não derrubar o processo serverless antes de
+  // terminar.
+  let persistenceTask: Promise<void> = Promise.resolve()
+  if (userId && threadId) {
+    const firstText = userTexts[userTexts.length - 1] ?? ""
     const title = firstText
       ? firstText.slice(0, 60) + (firstText.length > 60 ? "…" : "")
       : "Nova conversa"
-
-    // O objetivo da sessão é a primeira coisa que o aluno diz. Não há
-    // wizard nem pergunta extra: a primeira mensagem JÁ é a declaração do
-    // objetivo ("tenho uma prova sobre Plano Cartesiano"). Fica gravado na
-    // thread pra sobreviver ao refresh e pra prontidão ter a que se referir.
-    resolvedObjective =
-      (objective && objective.trim()) || (firstText ? firstText.slice(0, 200) : null)
 
     const threadRow = {
       id: threadId,
@@ -664,35 +747,46 @@ export async function POST(req: Request) {
       exam_prep: examPrep ?? null,
       corrector: corrector ?? null,
     }
-
-    const { error: threadError } = await supabase
-      .from("chat_threads")
-      .upsert(
-        { ...threadRow, objective: resolvedObjective },
-        { onConflict: "id", ignoreDuplicates: true },
-      )
-
-    // Degradação graciosa: se a migration 033 ainda não rodou, a coluna
-    // `objective` não existe e o upsert falha inteiro — o que deixaria o
-    // aluno sem thread nenhuma. Nesse caso grava sem o objetivo: a conversa
-    // funciona, só não há prontidão por objetivo até a 033 ser aplicada.
-    if (threadError?.code === "PGRST204" || /objective/i.test(threadError?.message ?? "")) {
-      await supabase
-        .from("chat_threads")
-        .upsert(threadRow, { onConflict: "id", ignoreDuplicates: true })
-    }
-
-    // Persiste só a última mensagem do user — as anteriores já foram salvas
-    // em requests passadas neste thread.
     const lastUserMsg = messages[messages.length - 1]
-    if (lastUserMsg?.role === "user") {
-      await supabase.from("chat_messages").insert({
-        thread_id: threadId,
-        user_id: userId,
-        role: "user",
-        parts: lastUserMsg.parts as unknown as object,
-      })
-    }
+
+    persistenceTask = (async () => {
+      const { error: threadError } = await supabase
+        .from("chat_threads")
+        .upsert(
+          { ...threadRow, objective: resolvedObjective },
+          { onConflict: "id", ignoreDuplicates: true },
+        )
+
+      // Degradação graciosa: se a migration 033 ainda não rodou, a coluna
+      // `objective` não existe e o upsert falha inteiro — o que deixaria o
+      // aluno sem thread nenhuma. Nesse caso grava sem o objetivo.
+      if (threadError?.code === "PGRST204" || /objective/i.test(threadError?.message ?? "")) {
+        await supabase
+          .from("chat_threads")
+          .upsert(threadRow, { onConflict: "id", ignoreDuplicates: true })
+      } else if (!threadError && objectiveResolution.upgraded) {
+        // `ignoreDuplicates` não atualiza thread existente. Quando o aluno
+        // ESPECIFICA o objetivo ("prova do livro" → "figuras de linguagem"),
+        // a thread precisa receber o objetivo novo — senão o próximo turno
+        // lê o antigo e o escopo nunca sobe.
+        await supabase
+          .from("chat_threads")
+          .update({ objective: resolvedObjective })
+          .eq("id", threadId)
+          .eq("user_id", userId)
+      }
+
+      if (lastUserMsg?.role === "user") {
+        await supabase.from("chat_messages").insert({
+          thread_id: threadId,
+          user_id: userId,
+          role: "user",
+          parts: lastUserMsg.parts as unknown as object,
+        })
+      }
+    })().catch(() => {
+      // Perder o log de uma mensagem não pode quebrar a resposta do aluno.
+    })
   }
 
   // Modo ⚡ Rápido (fast): pula TODAS as camadas Atenis (persona,
@@ -718,45 +812,9 @@ export async function POST(req: Request) {
       systemParts.push(objectiveScopePrompt(resolvedObjective))
     }
 
-    // FASE PEDAGÓGICA — derivada no servidor a partir de evidência real.
-    // É o que impede o modelo de pular diagnóstico e prática: ele recebe a
-    // fase já decidida, não escolhe. Sem isso, com objetivo específico e
-    // zero evidência, ele dava aula genérica (bug observado em teste real).
-    if (userId) {
-      try {
-        const { data: masteryRows } = await supabase
-          .from("topic_mastery")
-          .select("subject, topic, box, times_seen, times_correct, last_seen, next_review")
-          .eq("user_id", userId)
-          .limit(200)
-
-        const mastery = (masteryRows ?? []) as MasteryRow[]
-        // Reusa o mesmo casamento objetivo↔tópico da prontidão, pra que a
-        // fase e a barra de prontidão nunca discordem.
-        const matched = resolvedObjective
-          ? readinessForObjective(mastery, resolvedObjective).matchedTopics
-          : []
-
-        // A evidência do objetivo é derivada de `matched` dentro de
-        // derivePhase: se nenhum tópico casa com o objetivo, a contagem é
-        // zero mesmo que o aluno tenha evidência de outros assuntos —
-        // objetivo novo exige diagnóstico novo.
-        const decision = derivePhase({
-          objective: resolvedObjective,
-          matchedMastery: matched,
-        })
-        systemParts.push(phaseInstructionPrompt(decision))
-      } catch {
-        // Sem fase derivada o método ainda funciona pelo prompt geral —
-        // só perde a garantia de não pular etapa. Não derruba a resposta.
-      }
-    }
-    if (userId) {
-      const mem = await recentThreadsSummary(supabase, userId, threadId)
-      if (mem) systemParts.push(mem)
-      const due = await dueTopicsSummary(supabase, userId)
-      if (due) systemParts.push(due)
-    }
+    // Já carregadas em paralelo lá em cima — aqui é só montagem.
+    if (recentRes) systemParts.push(recentRes)
+    if (dueRes) systemParts.push(dueRes)
     if (subject && SUBJECT_PROMPTS[subject]) systemParts.push(SUBJECT_PROMPTS[subject])
     if (subSubject && SUB_SUBJECT_PROMPTS[subSubject]) {
       systemParts.push(SUB_SUBJECT_PROMPTS[subSubject])
@@ -772,15 +830,41 @@ export async function POST(req: Request) {
   // Testado em produção: só instruir "espelhe o idioma do aluno" no
   // BASE_SYSTEM não vencia esse viés — pergunta em inglês voltava em
   // português. Com a diretiva explícita no fim, vence.
-  const userTexts = messages
-    .filter((m) => m.role === "user")
-    .map((m) =>
-      m.parts
-        .filter((p): p is { type: "text"; text: string } => p.type === "text")
-        .map((p) => p.text)
-        .join(" "),
-    )
-    .filter((t) => t.trim().length > 0)
+  // FASE PEDAGÓGICA — penúltima camada, logo antes do idioma.
+  //
+  // Ficava no meio da pilha, antes de memória/matéria/prep. Instrução
+  // enterrada em ~13 mil tokens perde pra instrução recente: era parte do
+  // motivo de o modelo ignorar o contrato da fase. Agora só o bloco de
+  // idioma vem depois.
+  //
+  // É o que impede o modelo de pular diagnóstico e prática: ele recebe a
+  // fase já decidida pelo servidor, não escolhe.
+  if (!isFast && userId) {
+    try {
+      // Reusa o mesmo casamento objetivo↔tópico da prontidão, pra que a fase
+      // e a barra de prontidão nunca discordem.
+      const matched = resolvedObjective
+        ? readinessForObjective(masteryRows, resolvedObjective).matchedTopics
+        : []
+
+      // A evidência do objetivo é derivada de `matched` dentro de
+      // derivePhase: se nenhum tópico casa com o objetivo, a contagem é zero
+      // mesmo que o aluno tenha evidência de outros assuntos — objetivo novo
+      // exige diagnóstico novo.
+      const decision = derivePhase({
+        objective: resolvedObjective,
+        matchedMastery: matched,
+      })
+      // Se a última fala do aluno foi só "sim"/"ok", ele ainda não respondeu
+      // a questão pendente — o tutor não pode entregar a resposta.
+      const awaitingAnswer = isContinuationMessage(userTexts[userTexts.length - 1])
+      systemParts.push(phaseInstructionPrompt(decision, { awaitingAnswer }))
+    } catch {
+      // Sem fase derivada o método ainda funciona pelo prompt geral — só
+      // perde a garantia de não pular etapa. Não derruba a resposta.
+    }
+  }
+
   const responseLanguage = resolveResponseLanguage(userTexts)
   if (responseLanguage) {
     systemParts.push(languageDirectivePrompt(responseLanguage))
@@ -830,6 +914,12 @@ export async function POST(req: Request) {
     },
   })
 
+  const systemPrompt = systemParts.join("\n\n")
+  mark("prompt_build")
+
+  const modelMessages = await convertToModelMessages(messages)
+  mark("convert_messages")
+
   const result = streamText({
     model: openai("gpt-4o-mini"),
     // record_mastery alimenta a memória acadêmica (só com aluno logado
@@ -840,10 +930,14 @@ export async function POST(req: Request) {
     // aqui pra manter o comportamento multi-step quando o modelo chama
     // record_mastery e continua a resposta no mesmo turno.
     stopWhen: stepCountIs(4),
-    system: systemParts.join("\n\n"),
-    messages: await convertToModelMessages(messages),
+    system: systemPrompt,
+    messages: modelMessages,
     abortSignal: req.signal,
     onFinish: async ({ response }) => {
+      // Espera a persistência disparada antes do stream. Em serverless o
+      // processo pode ser congelado assim que a resposta fecha, então o
+      // await tem que acontecer aqui — não antes, que era o custo em latência.
+      await persistenceTask
       // Persiste a resposta do assistente quando o stream termina (ou aborta
       // limpo). Se for abort/erro, response.messages ainda chega — salvamos
       // o que veio. Falhas aqui não devem quebrar a resposta pro usuário.
@@ -875,6 +969,23 @@ export async function POST(req: Request) {
     originalMessages: messages,
     consumeSseStream: consumeStream,
   })
+  mark("stream_start")
+
+  // Tamanhos entram como métricas de duração zero só pra viajarem no mesmo
+  // header; o nome diz a unidade.
+  const attachmentBytes = JSON.stringify(
+    messages.flatMap((m) => m.parts.filter((p) => p.type === "file")),
+  ).length
+  response.headers.set(
+    "Server-Timing",
+    [
+      ...marks.map(([n, d]) => `${n};dur=${d.toFixed(1)}`),
+      `total_before_stream;dur=${(performance.now() - t0).toFixed(1)}`,
+      `sys_prompt_chars;dur=${systemPrompt.length}`,
+      `attachment_bytes;dur=${attachmentBytes}`,
+      `msg_count;dur=${messages.length}`,
+    ].join(", "),
+  )
   // Devolve o threadId pro cliente saber em qual thread está, e poder
   // adicionar à URL / sidebar sem precisar de outra request.
   if (threadId) response.headers.set("x-thread-id", threadId)
