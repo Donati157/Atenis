@@ -46,11 +46,6 @@ const collaborators = [
     role: "CTO e Fundador",
     description: "Responsável pela arquitetura, tecnologia e direção do produto.",
   },
-  {
-    name: "Escola Concept São Paulo",
-    role: "Parceiro Educacional",
-    description: "Parceria pedagógica — currículo, alunos-piloto e validação do método.",
-  },
 ]
 
 // 1º exemplo: aluno do 10º ano preparando prova de binário.
@@ -463,12 +458,13 @@ export default function LandingPage() {
               Quem construiu
             </p>
             <h2 className="text-3xl md:text-5xl font-bold mb-3 text-balance font-display tracking-tight">
-              Um time pequeno, foco grande.
+              Um fundador, foco total.
             </h2>
             <p className="text-muted-foreground mb-12 max-w-2xl mx-auto">
-              Construindo um sistema de aprendizado com IA, em parceria com escola brasileira.
+              Sem comitê e sem camada de gestão: quem decide o produto é quem escreve o
+              código.
             </p>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 max-w-3xl mx-auto justify-items-center">
+            <div className="grid grid-cols-1 gap-5 max-w-md mx-auto">
               {collaborators.map((c) => (
                 <Card
                   key={c.name}
