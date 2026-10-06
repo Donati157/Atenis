@@ -730,3 +730,29 @@ describe("persistência sobrevive ao serverless", () => {
     expect(scopeBlock).toMatch(/await persistenceTask/)
   })
 })
+
+describe("robustez da análise do material", () => {
+  it("o schema degrada com campo vazio em vez de estourar", async () => {
+    const { materialAnalysisSchema } = await import("../../lib/adaptive/material")
+    // Objeto mínimo: antes isto era rejeitado por min(1)/min(10) e o aluno
+    // recebia "Não consegui ler esse arquivo".
+    const r = materialAnalysisSchema.safeParse({})
+    expect(r.success).toBe(true)
+    if (r.success) {
+      expect(r.data.concepts).toEqual([])
+      expect(r.data.excerpts).toEqual([])
+    }
+  })
+
+  it("sem trechos literais, o PDF continua indo para o diagnóstico", async () => {
+    cachedAnalysis = { ...ANALYSIS, excerpts: [] }
+    await call([T1(), botMsg("a1", "Qual parte?"), T2()])
+    expect(filePartsIn(objectCalls[0]?.prompt).length).toBeGreaterThan(0)
+  })
+
+  it("com trechos literais, o PDF é deixado de fora", async () => {
+    cachedAnalysis = ANALYSIS
+    await call([T1(), botMsg("a1", "Qual parte?"), T2()])
+    expect(filePartsIn(objectCalls[0]?.prompt)).toHaveLength(0)
+  })
+})

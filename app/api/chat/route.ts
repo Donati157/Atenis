@@ -710,9 +710,14 @@ export async function POST(req: Request) {
           skipSkills: knowledge.mastered.map((sk) => sk.skill),
           materialSummary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
           excerpts: materialAnalysis?.excerpts ?? [],
-          // Com o material já modelado (resumo + trechos literais), a questão
-          // não precisa do PDF inteiro: reenviá-lo era o custo dominante.
-          messages: materialAnalysis ? stripFileParts(modelMessages) : modelMessages,
+          // Com o material modelado E com trechos literais em mãos, a questão
+          // não precisa do PDF inteiro: reenviá-lo era o custo dominante de
+          // latência. Mas sem trechos não há de onde ancorar — aí o PDF vai,
+          // senão a pergunta sai genérica (medido em produção).
+          messages:
+            materialAnalysis && materialAnalysis.excerpts.length > 0
+              ? stripFileParts(modelMessages)
+              : modelMessages,
         })
 
         if (!diag.ok) {

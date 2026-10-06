@@ -30,20 +30,20 @@ const MARKER = "atenis:material-analysis:v1"
 
 export const materialAnalysisSchema = z.object({
   /** O que a prova cobre, em 1–2 frases. */
-  summary: z.string().min(10).max(600),
+  summary: z.string().max(800).default(""),
   /** CONTEÚDOS: os assuntos. */
-  concepts: z.array(z.string().min(2).max(90)).min(1).max(12),
+  concepts: z.array(z.string().max(120)).max(14).default([]),
   /**
    * HABILIDADES: o que o aluno precisa SABER FAZER. É isto que vira unidade
    * de avaliação e de prontidão — não o conteúdo.
    */
-  skills: z.array(z.string().min(3).max(120)).min(1).max(12),
+  skills: z.array(z.string().max(160)).max(14).default([]),
   /** Vocabulário/termos técnicos que o material usa e a prova vai cobrar. */
-  vocabulary: z.array(z.string().min(2).max(60)).max(20).default([]),
+  vocabulary: z.array(z.string().max(80)).max(24).default([]),
   /** Estilo das questões: formato, tamanho, tipo de raciocínio. */
-  questionStyle: z.string().max(400).default(""),
+  questionStyle: z.string().max(500).default(""),
   /** Profundidade exigida, em uma frase. */
-  depth: z.string().max(200).default(""),
+  depth: z.string().max(300).default(""),
   /**
    * Trechos LITERAIS e curtos do material.
    *
@@ -51,15 +51,23 @@ export const materialAnalysisSchema = z.object({
    * no material sem reenviar o PDF inteiro ao modelo a cada turno — que era
    * o custo dominante de latência.
    */
-  excerpts: z.array(z.string().min(10).max(300)).max(8).default([]),
+  excerpts: z.array(z.string().max(400)).max(10).default([]),
   /**
    * UMA pergunta para fechar o recorte do que cai na prova.
    *
    * Vem no mesmo objeto para que a resposta do turno de modelagem seja
    * montada pelo servidor — sem texto livre, portanto sem como virar aula.
    */
-  scopingQuestion: z.string().min(10).max(300),
+  scopingQuestion: z.string().max(400).default(""),
 })
+
+// NOTA sobre as restrições: todas são `max` + `default`, nenhuma é `min`.
+//
+// A versão anterior exigia min(1) em concepts/skills, min(10) em summary e
+// min(10) em excerpts. Medido em produção: a validação estourava em ~2 de 5
+// análises e o aluno recebia "Não consegui ler esse arquivo" — e, pior, a
+// thread ficava sem cache, então o diagnóstico do turno seguinte perdia a
+// ancoragem. Um campo vazio degrada; uma exceção derruba a sessão inteira.
 
 export type MaterialAnalysis = z.infer<typeof materialAnalysisSchema>
 
@@ -191,7 +199,7 @@ export interface AnalyzeArgs {
 export async function analyzeMaterial(
   args: AnalyzeArgs,
 ): Promise<MaterialAnalysis | null> {
-  try {
+  const attempt = async () => {
     const { object } = await generateObject({
       model: args.model,
       schema: materialAnalysisSchema,
@@ -211,7 +219,22 @@ Baseie-se SOMENTE no material anexado. Não acrescente tópicos que ele não cob
       messages: args.messages,
     })
     return object
-  } catch {
-    return null
+  }
+
+  try {
+    return await attempt()
+  } catch (first) {
+    // Uma segunda tentativa resolve a maior parte das falhas transitórias.
+    try {
+      return await attempt()
+    } catch (second) {
+      console.warn(
+        "[atenis] análise do material falhou duas vezes:",
+        first instanceof Error ? first.message : String(first),
+        "|",
+        second instanceof Error ? second.message : String(second),
+      )
+      return null
+    }
   }
 }
