@@ -26,6 +26,10 @@ export async function GET(
   const { data: messages } = await supabase
     .from("chat_messages")
     .select("id, role, parts, created_at")
+    // Linhas `system` guardam estado interno (ex: o modelo do material em
+    // lib/adaptive/material.ts). Não são mensagens da conversa e não podem
+    // aparecer pro aluno.
+    .neq("role", "system")
     .eq("thread_id", id)
     .order("created_at", { ascending: true })
 

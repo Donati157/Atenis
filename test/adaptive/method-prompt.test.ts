@@ -1,137 +1,183 @@
 // test/adaptive/method-prompt.test.ts
 //
-// Travas de regressão nas regras do Método que foram violadas em teste real
-// e nas que não podem voltar:
-//   - idioma espelhando o aluno (antes era "sempre português brasileiro")
-//   - material anexado não é pedido de novo ao aluno
-//   - afirmação sobre a obra precisa ser fundamentada no material
-//   - grade_level não é perguntado
-//   - data da prova não é exigida
-//   - simulado dentro do método, não como modo
-//   - cronograma/dias fora do protagonismo
+// Travas das regras do Método no prompt REALMENTE COMPOSTO.
+//
+// A versão anterior destes testes fazia grep em TEACHING_METHODS_PROMPT —
+// uma constante que nem entrava mais no request. Provava que um arquivo
+// continha uma frase, não que o aluno recebia aquele comportamento. Agora os
+// testes montam o prompt pela mesma função que a rota usa e verificam o que
+// sai, inclusive o que NÃO pode sair em cada fase.
 
 import { describe, it, expect } from "vitest"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
-import { TEACHING_METHODS_PROMPT } from "../../lib/teaching-methods"
+import { composeSystemPrompt } from "../../lib/adaptive/prompt-compose"
+import { derivePhase } from "../../lib/adaptive/pedagogical-phase"
+import { summarize } from "../../lib/adaptive/knowledge-state"
+import { languageDirectivePrompt } from "../../lib/adaptive/response-language"
+import type { MasteryRow } from "../../lib/adaptive/recommendation"
 
-const ROOT = join(import.meta.dirname, "..", "..")
-const chatRoute = readFileSync(join(ROOT, "app/api/chat/route.ts"), "utf8")
-const methodsFile = readFileSync(join(ROOT, "lib/teaching-methods.ts"), "utf8")
+const GRADE = "## CONTEXTO DO ALUNO\nSérie: 11º ano."
 
-describe("idioma — espelha o aluno", () => {
-  it("não fixa mais português brasileiro como idioma da resposta", () => {
-    // A regra antiga era: "Responda sempre em português brasileiro".
-    expect(chatRoute).not.toMatch(/Responda sempre em portugu(ê|e)s brasileiro/i)
+const row = (topic: string, box: number, seen = 4): MasteryRow => ({
+  subject: "Português",
+  topic,
+  box,
+  times_seen: seen,
+  times_correct: box >= 4 ? seen : 1,
+  last_seen: new Date().toISOString(),
+  next_review: null,
+})
+
+function build(opts: {
+  objective?: string | null
+  mastery?: MasteryRow[]
+  hasMaterial?: boolean
+  materialSummary?: string | null
+  materialAnalyzed?: boolean
+  confused?: boolean
+  language?: "pt" | "en" | "es" | null
+}) {
+  const mastery = opts.mastery ?? []
+  const decision = derivePhase({
+    objective: opts.objective ?? "figuras de linguagem no livro",
+    matchedMastery: mastery,
+    hasMaterial: opts.hasMaterial,
+    materialAnalyzed: opts.hasMaterial ? (opts.materialAnalyzed ?? true) : undefined,
+    studentConfused: opts.confused,
+  })
+  return {
+    decision,
+    prompt: composeSystemPrompt({
+      gradeContext: GRADE,
+      decision,
+      knowledge: summarize(mastery),
+      hasMaterial: opts.hasMaterial ?? false,
+      materialSummary: opts.materialSummary ?? null,
+      objective: opts.objective ?? "figuras de linguagem no livro",
+      languageDirective: opts.language ? languageDirectivePrompt(opts.language) : null,
+    }),
+  }
+}
+
+describe("regras duras do produto sobrevivem à compactação", () => {
+  const { prompt } = build({})
+
+  it("escopo 6º–12º continua sendo regra dura", () => {
+    expect(prompt).toMatch(/6º ao 12º ano/)
+    expect(prompt).toMatch(/recuse/i)
   })
 
-  it("manda espelhar o idioma da mensagem atual do aluno", () => {
-    expect(chatRoute).toMatch(/ESPELHE O ALUNO/i)
-    expect(chatRoute).toMatch(/idioma predominante da mensagem/i)
+  it("não rotular prova como ENEM/Fuvest/AP por conta própria", () => {
+    expect(prompt).toMatch(/NUNCA chame algo de "Simulado ENEM"/)
+    expect(prompt).toMatch(/aluno escreveu literalmente o nome do exame/)
   })
 
-  it("cobre os três idiomas do critério de aceite", () => {
-    expect(chatRoute).toMatch(/portugu(ê|e)s\*\*/i)
-    expect(chatRoute).toMatch(/ingl(ê|e)s\*\*/i)
-    expect(chatRoute).toMatch(/espanhol\*\*/i)
+  it("não inventar fonte nem citação", () => {
+    expect(prompt).toMatch(/Não invente fato, fórmula, data, nome ou citação/)
+    expect(prompt).toMatch(/BNCC/)
   })
 
-  it("mensagem curta usa o contexto recente, não a palavra isolada", () => {
-    expect(chatRoute).toMatch(/curta ou amb(í|i)gua/i)
-    expect(chatRoute).toMatch(/mensagens recentes/i)
+  it("não pede série, material já anexado nem objetivo de novo", () => {
+    expect(prompt).toMatch(/Não peça o que já tem/)
+    expect(prompt).toMatch(/série \(está no perfil\)/)
   })
 
-  it("o idioma do MATERIAL não decide o idioma da resposta", () => {
-    expect(chatRoute).toMatch(/idioma do MATERIAL n(ã|a)o decide/i)
-    expect(chatRoute).toMatch(/PDF em ingl(ê|e)s[\s\S]*pergunta em portugu(ê|e)s/i)
+  it("não exige data e não vira cronograma", () => {
+    expect(prompt).toMatch(/Não exija data de prova/)
+    expect(prompt).toMatch(/nada de "dia 1"/)
   })
 
-  it("acompanha troca de idioma no meio da conversa, sem pedir confirmação", () => {
-    expect(chatRoute).toMatch(/trocar de idioma/i)
-    expect(chatRoute).toMatch(/sem\s+pedir confirma(ç|c)(ã|a)o/i)
+  it("diagnóstica é tarefa, não autorrelato", () => {
+    expect(prompt).toMatch(/DIAGNÓSTICA É TAREFA, NÃO AUTORRELATO/)
+    expect(prompt).toMatch(/nunca "o que você já sabe\?"/)
   })
 
-  it("a resposta inteira segue o idioma, não só a primeira frase", () => {
-    expect(chatRoute).toMatch(/n(ã|a)o s(ó|o) a primeira frase/i)
+  it("mensagem do aluno vence o sidebar", () => {
+    expect(prompt).toMatch(/MENSAGEM DO ALUNO > SIDEBAR/)
+  })
+
+  it("o objetivo delimita o escopo e não generaliza", () => {
+    expect(prompt).toMatch(/Não suba para a disciplina inteira/)
   })
 })
 
-describe("material anexado", () => {
-  it("é fonte principal de escopo", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/fonte principal de escopo/i)
+describe("o prompt só carrega a fase atual", () => {
+  it("DIAGNÓSTICO não recebe instruções de simulado", () => {
+    const { prompt, decision } = build({})
+    expect(decision.phase).toBe("diagnostic")
+    expect(prompt).toMatch(/FASE: DIAGNÓSTICO/)
+    expect(prompt).not.toMatch(/FASE: SIMULADO/)
+    expect(prompt).not.toMatch(/estilo do material/)
   })
 
-  it("não pede material mais de uma vez nem trava esperando anexo", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/n(ã|a)o pe(ç|c)a material mais de uma vez/i)
-    expect(TEACHING_METHODS_PROMPT).toMatch(/N(ã|a)o trave o m(é|e)todo[\s\S]*esperando anexo/i)
+  it("ENSINO + PRÁTICA não recebe instruções de diagnóstico", () => {
+    const { prompt, decision } = build({ mastery: [row("metáfora", 1)] })
+    expect(decision.phase).toBe("teach_practice")
+    expect(prompt).toMatch(/FASE: ENSINO \+ PRÁTICA/)
+    expect(prompt).not.toMatch(/FASE: DIAGNÓSTICO/)
+  })
+
+  it("SIMULADO não recebe instruções de descoberta", () => {
+    const { prompt, decision } = build({
+      mastery: [row("metáfora", 5), row("anáfora", 5), row("hipérbole", 5)],
+    })
+    expect(decision.phase).toBe("simulation")
+    expect(prompt).toMatch(/FASE: SIMULADO/)
+    expect(prompt).not.toMatch(/FASE: DESCOBERTA/)
+  })
+
+  it("regras de fonte só entram quando há material", () => {
+    expect(build({ hasMaterial: false }).prompt).not.toMatch(/MATERIAL DO ALUNO É A FONTE/)
+    expect(build({ hasMaterial: true }).prompt).toMatch(/MATERIAL DO ALUNO É A FONTE/)
   })
 })
 
-describe("grade_level e data", () => {
-  it("proíbe pedir a série — ela já vem do perfil", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/N(Ã|A)O pe(ç|c)a a s(é|e)rie do aluno/i)
+describe("tamanho do prompt", () => {
+  it("o prompt da fase cabe numa fração do anterior (~53k chars)", () => {
+    const { prompt } = build({ hasMaterial: true, materialSummary: "Cobre figuras de linguagem." })
+    // O anterior tinha ~53.600 chars em TODO request.
+    expect(prompt.length).toBeLessThan(14_000)
   })
 
-  it("não exige data da prova", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/N(Ã|A)O exija data/i)
-    expect(TEACHING_METHODS_PROMPT).toMatch(/Data (é|e) opcional/i)
-  })
-
-  it("não re-pergunta o objetivo já declarado", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/N(Ã|A)O pergunte de novo/i)
+  it("mesmo com todas as camadas opcionais segue bem abaixo do anterior", () => {
+    const decision = derivePhase({
+      objective: "figuras de linguagem no livro",
+      matchedMastery: [row("metáfora", 1)],
+    })
+    const prompt = composeSystemPrompt({
+      gradeContext: GRADE,
+      decision,
+      knowledge: summarize([row("metáfora", 1), row("anáfora", 4)]),
+      hasMaterial: true,
+      materialSummary: "Cobre figuras de linguagem em A Cabeça do Santo.",
+      objective: "figuras de linguagem no livro",
+      extras: ["## MATÉRIA\nPortuguês.", "## PREP\nENEM."],
+      languageDirective: languageDirectivePrompt("pt"),
+    })
+    expect(prompt.length).toBeLessThan(16_000)
   })
 })
 
-describe("escopo do objetivo", () => {
-  it("proíbe generalizar pra disciplina", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/N(Ã|A)O GENERALIZE/i)
-    expect(TEACHING_METHODS_PROMPT).toMatch(/n(ã|a)o "Matem(á|a)tica"/i)
+describe("estado do aluno entra no prompt", () => {
+  it("lacuna e domínio aparecem, e o dominado é marcado como 'não reensine'", () => {
+    const { prompt } = build({ mastery: [row("metáfora", 1), row("anáfora", 5)] })
+    expect(prompt).toMatch(/LACUNAS: metáfora/)
+    expect(prompt).toMatch(/DOMINADO \(não reensine\): anáfora/)
   })
 
-  it("dá o contra-exemplo concreto do teste real", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/equa(ç|c)(ã|a)o do 2(º|o) grau/i)
-    expect(TEACHING_METHODS_PROMPT).toMatch(/trigonometria/i)
-  })
-
-  it("pré-requisito só com erro que o justifique", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/ERRO do aluno mostrar/i)
+  it("sem evidência, nenhum estado é afirmado", () => {
+    const { prompt } = build({ mastery: [] })
+    expect(prompt).not.toMatch(/ESTADO DO ALUNO/)
   })
 })
 
-describe("simulado é etapa do método, não modo", () => {
-  it("a seção é verificação de prontidão", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/SIMULADO — VERIFICA(Ç|C)(Ã|A)O DE PRONTID(Ã|A)O/i)
-    expect(TEACHING_METHODS_PROMPT).toMatch(/faz parte do m(é|e)todo/i)
-  })
-
-  it("falhar realimenta o ciclo em vez de reiniciar", () => {
-    expect(TEACHING_METHODS_PROMPT).toMatch(/realimenta o ciclo/i)
-    expect(TEACHING_METHODS_PROMPT).toMatch(/NUNCA responda s(ó|o) "voc(ê|e) tirou/i)
-  })
-
-  it("PROVA_MODE_PROMPT não existe mais", () => {
-    // O nome ainda aparece nos COMENTÁRIOS que explicam por que foi
-    // removido — isso é documentação, não uso. O que não pode voltar é o
-    // export, o import e o push no systemParts.
-    expect(methodsFile).not.toMatch(/export const PROVA_MODE_PROMPT/)
-    expect(chatRoute).not.toMatch(/^import[^\n]*PROVA_MODE_PROMPT/m)
-    expect(chatRoute).not.toMatch(/systemParts\.push\(PROVA_MODE_PROMPT/)
-  })
-
-  it("o modo 'prova' saiu do ChatMode", () => {
-    expect(chatRoute).toMatch(/type ChatMode = "fast" \| "atenis"/)
-    expect(chatRoute).not.toMatch(/mode === "prova"/)
-  })
-})
-
-describe("a fase pedagógica é injetada no prompt", () => {
-  it("a rota deriva a fase e injeta a instrução", () => {
-    expect(chatRoute).toMatch(/derivePhase\(/)
-    expect(chatRoute).toMatch(/phaseInstructionPrompt\(/)
-  })
-
-  it("a fase sai de evidência real, não de escolha do modelo", () => {
-    expect(chatRoute).toMatch(/topic_mastery/)
-    expect(chatRoute).toMatch(/readinessForObjective/)
-  })
+describe("idioma é a última camada", () => {
+  for (const lang of ["pt", "en", "es"] as const) {
+    it(`${lang} entra depois da fase`, () => {
+      const { prompt } = build({ language: lang })
+      const iFase = prompt.indexOf("## FASE PEDAGÓGICA")
+      const iIdioma = prompt.indexOf("## IDIOMA DA RESPOSTA")
+      expect(iFase).toBeGreaterThan(-1)
+      expect(iIdioma).toBeGreaterThan(iFase)
+    })
+  }
 })

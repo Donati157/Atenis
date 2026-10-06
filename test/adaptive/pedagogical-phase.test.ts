@@ -157,10 +157,23 @@ describe("regressão #3 — avança sem repetir eternamente", () => {
     expect(phaseInstructionPrompt(d)).toMatch(/quer testar[\s\S]*pronto/i)
   })
 
-  it("domínio alto vira ready e proíbe inventar trabalho extra", () => {
+  it("domínio >= 90% vira SIMULADO, não 'pronto'", () => {
+    // Mudança de semântica vinda da especificação pedagógica: a prontidão
+    // alta é o GATILHO do simulado, não o fim da jornada. Declarar "pronto"
+    // sem nunca ter aplicado uma prova é justamente o que o método evita.
     const d = derivePhase({
       objective: "plano cartesiano",
       matchedMastery: [m("plano cartesiano", 5)],
+      evidenceCount: 8,
+    })
+    expect(d.phase).toBe("simulation")
+    expect(phaseInstructionPrompt(d)).toMatch(/estilo do material/i)
+  })
+
+  it("domínio entre 75% e 90% vira ready e proíbe inventar trabalho extra", () => {
+    const d = derivePhase({
+      objective: "plano cartesiano",
+      matchedMastery: [m("plano cartesiano", 4)],
       evidenceCount: 8,
     })
     expect(d.phase).toBe("ready")
@@ -234,18 +247,46 @@ describe("a fase é raciocínio interno", () => {
     }
   })
 
-  it("cobre as cinco fases", () => {
+  it("cobre as nove fases da máquina de estados", () => {
+    const m5 = [m("a", 5), m("b", 5), m("c", 5)]
+    const m3 = [m("a", 3), m("b", 3), m("c", 3)]
     const phases = new Set(
       [
         derivePhase({ objective: null, matchedMastery: [], evidenceCount: 0 }),
+        // Objetivo ainda vago + material não modelado → modelar o escopo.
+        // Com objetivo JÁ específico, o diagnóstico ganha (ver comentário em
+        // derivePhase: segurar o diagnóstico criava corrida com a análise).
+        derivePhase({
+          objective: "minha prova do livro",
+          matchedMastery: [],
+          hasMaterial: true,
+          materialAnalyzed: false,
+        }),
         derivePhase({ objective: "plano cartesiano", matchedMastery: [], evidenceCount: 0 }),
         derivePhase({ objective: "plano cartesiano", matchedMastery: [m("x", 1)], evidenceCount: 3 }),
+        derivePhase({
+          objective: "plano cartesiano",
+          matchedMastery: [m("x", 3)],
+          studentConfused: true,
+        }),
         derivePhase({ objective: "plano cartesiano", matchedMastery: [m("x", 3)], evidenceCount: 5 }),
-        derivePhase({ objective: "plano cartesiano", matchedMastery: [m("x", 5)], evidenceCount: 9 }),
+        derivePhase({ objective: "plano cartesiano", matchedMastery: m3, evidenceCount: 9 }),
+        derivePhase({ objective: "plano cartesiano", matchedMastery: [m("x", 4)], evidenceCount: 9 }),
+        derivePhase({ objective: "plano cartesiano", matchedMastery: m5, evidenceCount: 12 }),
       ].map((d) => d.phase),
     )
     expect(phases).toEqual(
-      new Set(["discovery", "diagnostic", "teach_practice", "assess", "ready"]),
+      new Set([
+        "discovery",
+        "material_analysis",
+        "diagnostic",
+        "teach_practice",
+        "remediation",
+        "assess",
+        "integration",
+        "ready",
+        "simulation",
+      ]),
     )
   })
 })

@@ -179,3 +179,36 @@ export function resolveObjective(args: ResolveObjectiveArgs): ResolvedObjective 
   // Ambos vagos: a intenção mais recente vale.
   return { objective: candidate, source: "message", upgraded: false }
 }
+
+/**
+ * CONFUSÃO: "não entendi", "como assim?", "tô perdido".
+ *
+ * Não é resposta acadêmica — não conta como erro (não gera evidência contra
+ * o aluno) nem como deixa pra avançar. A conduta é trocar de REPRESENTAÇÃO,
+ * e quem decide isso é a fase `remediation`.
+ */
+const CONFUSION_PATTERNS = [
+  // português
+  /\bn(ã|a)o\s+(entendi|compreendi|peguei|saquei)\b/i,
+  /\bn(ã|a)o\s+faz\s+sentido\b/i,
+  /\bcomo\s+assim\b/i,
+  /\b(t(ô|o)|estou)\s+(confus[ao]|perdid[ao]|boiando)\b/i,
+  /\bn(ã|a)o\s+entendo\b/i,
+  /\bfiquei\s+(confus[ao]|perdid[ao])\b/i,
+  /\bpode\s+(explicar|repetir)\s+de\s+novo\b/i,
+  // inglês
+  /\b(i\s+)?do(n'?t|\s+not)\s+(understand|get\s+it|follow)\b/i,
+  /\b(that|this)\s+do(esn'?t|es\s+not)\s+make\s+sense\b/i,
+  /\b(i'?m|im)\s+(confused|lost)\b/i,
+  /\bwhat\s+do\s+you\s+mean\b/i,
+  // espanhol
+  /\bno\s+(entiendo|entend(í|i)|comprendo)\b/i,
+  /\bno\s+tiene\s+sentido\b/i,
+  /\b(estoy|ando)\s+(confundid[ao]|perdid[ao])\b/i,
+  /\b(a\s+qu(é|e)\s+te\s+refieres|c(ó|o)mo\s+as(í|i))\b/i,
+]
+
+export function isConfusionMessage(text: string | null | undefined): boolean {
+  if (!text) return false
+  return CONFUSION_PATTERNS.some((re) => re.test(text))
+}

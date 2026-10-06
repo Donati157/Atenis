@@ -1,0 +1,217 @@
+// lib/adaptive/material.ts
+//
+// MODELAGEM DO ESCOPO DA PROVA a partir do material do aluno.
+//
+// POR QUE EXISTE
+// Mandar o PDF inteiro ao modelo todo turno dá ao modelo os BYTES do material,
+// não um MODELO dele. O tutor não sabia o que a prova cobre, quais habilidades
+// exige nem em que estilo pergunta — então diagnosticava no escuro e caía em
+// pergunta genérica de disciplina.
+//
+// Aqui o material é analisado UMA vez por thread e o resultado fica em cache.
+// A análise separa CONTEÚDO de HABILIDADE, que é a distinção que o método
+// precisa:
+//   conteúdo  = conservação de massa
+//   habilidade = reconhecer conservação de átomos apesar da mudança molecular
+// Ensinar conteúdo e avaliar habilidade são coisas diferentes.
+//
+// PERSISTÊNCIA SEM MIGRATION
+// O cache vai numa linha de `chat_messages` com role 'system' — a tabela já
+// aceita esse role e `parts` é jsonb livre. Escrita pelo service client, pra
+// que o cliente não possa forjar uma análise e envenenar o próprio tutor.
+
+import { generateObject } from "ai"
+import { z } from "zod"
+import type { LanguageModel, ModelMessage } from "ai"
+import { getServiceClient } from "@/lib/supabase/service"
+
+/** Marcador que identifica a linha de cache dentro da thread. */
+const MARKER = "atenis:material-analysis:v1"
+
+export const materialAnalysisSchema = z.object({
+  /** O que a prova cobre, em 1–2 frases. */
+  summary: z.string().min(10).max(600),
+  /** CONTEÚDOS: os assuntos. */
+  concepts: z.array(z.string().min(2).max(90)).min(1).max(12),
+  /**
+   * HABILIDADES: o que o aluno precisa SABER FAZER. É isto que vira unidade
+   * de avaliação e de prontidão — não o conteúdo.
+   */
+  skills: z.array(z.string().min(3).max(120)).min(1).max(12),
+  /** Vocabulário/termos técnicos que o material usa e a prova vai cobrar. */
+  vocabulary: z.array(z.string().min(2).max(60)).max(20).default([]),
+  /** Estilo das questões: formato, tamanho, tipo de raciocínio. */
+  questionStyle: z.string().max(400).default(""),
+  /** Profundidade exigida, em uma frase. */
+  depth: z.string().max(200).default(""),
+  /**
+   * Trechos LITERAIS e curtos do material.
+   *
+   * Extraídos uma vez, aqui, para que as questões seguintes possam ancorar
+   * no material sem reenviar o PDF inteiro ao modelo a cada turno — que era
+   * o custo dominante de latência.
+   */
+  excerpts: z.array(z.string().min(10).max(300)).max(8).default([]),
+  /**
+   * UMA pergunta para fechar o recorte do que cai na prova.
+   *
+   * Vem no mesmo objeto para que a resposta do turno de modelagem seja
+   * montada pelo servidor — sem texto livre, portanto sem como virar aula.
+   */
+  scopingQuestion: z.string().min(10).max(300),
+})
+
+export type MaterialAnalysis = z.infer<typeof materialAnalysisSchema>
+
+/** Abertura do turno de modelagem, por idioma. Escrita pelo servidor. */
+const SCOPE_OPENER: Record<string, string> = {
+  pt: "Dei uma olhada no seu material. Ele cobre:",
+  en: "I went through your material. It covers:",
+  es: "Revisé tu material. Cubre:",
+}
+
+/** Abertura do turno de modelagem — sai antes de o modelo ler o material. */
+export function materialScopeOpener(language: string | null): string {
+  const lang = language && READING[language] ? language : "pt"
+  return READING[lang]
+}
+
+const READING: Record<string, string> = {
+  pt: "Deixa eu ler seu material…",
+  en: "Let me read through your material…",
+  es: "Déjame leer tu material…",
+}
+
+/** Corpo do escopo, sem a abertura. */
+export function renderMaterialScopeBody(
+  a: MaterialAnalysis,
+  language: string | null,
+): string {
+  const lang = language && SCOPE_OPENER[language] ? language : "pt"
+  const lines = [SCOPE_OPENER[lang], ""]
+  for (const c of (a.concepts ?? []).slice(0, 6)) lines.push(`- ${c}`)
+  lines.push("", a.scopingQuestion.trim())
+  return lines.join("\n")
+}
+
+/**
+ * Resposta do turno de MODELAGEM DO ESCOPO, montada pelo SERVIDOR.
+ *
+ * Mesma razão do diagnóstico estruturado: se este turno fosse texto livre, o
+ * modelo às vezes transformava "diga o que o material cobre" em aula completa
+ * com definições — medido em 3 de 10 execuções. Aqui ele só preenche campos.
+ */
+export function renderMaterialScope(
+  a: MaterialAnalysis,
+  language: string | null,
+): string {
+  const lang = language && SCOPE_OPENER[language] ? language : "pt"
+  const lines = [SCOPE_OPENER[lang], ""]
+  for (const c of (a.concepts ?? []).slice(0, 6)) lines.push(`- ${c}`)
+  lines.push("", a.scopingQuestion.trim())
+  return lines.join("\n")
+}
+
+/** Texto compacto do escopo pro prompt. */
+export function materialSummaryPrompt(a: MaterialAnalysis): string {
+  const lines = [a.summary.trim()]
+  lines.push(`Habilidades cobradas: ${(a.skills ?? []).join("; ")}.`)
+  if (a.concepts?.length) lines.push(`Conteúdos: ${a.concepts.join("; ")}.`)
+  if (a.vocabulary?.length) lines.push(`Vocabulário do material: ${a.vocabulary.join(", ")}.`)
+  if (a.questionStyle) lines.push(`Estilo das questões: ${a.questionStyle}`)
+  if (a.depth) lines.push(`Profundidade: ${a.depth}`)
+  if (a.excerpts?.length) {
+    lines.push(`Trechos literais do material (use SÓ estes para citar):`)
+    for (const e of a.excerpts) lines.push(`- "${e}"`)
+  }
+  return lines.join("\n")
+}
+
+export async function loadMaterialAnalysis(
+  threadId: string,
+): Promise<MaterialAnalysis | null> {
+  try {
+    const sb = getServiceClient()
+    if (!sb) return null
+    const { data } = await sb
+      .from("chat_messages")
+      .select("parts")
+      .eq("thread_id", threadId)
+      .eq("role", "system")
+      .order("created_at", { ascending: false })
+      .limit(5)
+    if (!data) return null
+    for (const row of data) {
+      const parts = row.parts as Array<Record<string, unknown>> | null
+      const hit = Array.isArray(parts)
+        ? parts.find((p) => p?.type === "text" && typeof p.text === "string" && (p.text as string).startsWith(MARKER))
+        : null
+      if (!hit) continue
+      const json = (hit.text as string).slice(MARKER.length + 1)
+      const parsed = materialAnalysisSchema.safeParse(JSON.parse(json))
+      if (parsed.success) return parsed.data
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export async function saveMaterialAnalysis(
+  threadId: string,
+  userId: string,
+  analysis: MaterialAnalysis,
+): Promise<boolean> {
+  try {
+    const sb = getServiceClient()
+    if (!sb) return false
+    const { error } = await sb.from("chat_messages").insert({
+      thread_id: threadId,
+      user_id: userId,
+      role: "system",
+      parts: [{ type: "text", text: `${MARKER}:${JSON.stringify(analysis)}` }],
+    })
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export interface AnalyzeArgs {
+  model: LanguageModel
+  messages: ModelMessage[]
+  objective: string | null
+  gradeLabel: string
+}
+
+/**
+ * Analisa o material. Nunca lança: falha vira `null` e a sessão segue sem
+ * modelo do escopo (degradação, não queda).
+ */
+export async function analyzeMaterial(
+  args: AnalyzeArgs,
+): Promise<MaterialAnalysis | null> {
+  try {
+    const { object } = await generateObject({
+      model: args.model,
+      schema: materialAnalysisSchema,
+      system: `Você analisa o material de estudo anexado por um aluno do ${args.gradeLabel} para modelar o ESCOPO da prova dele.${
+        args.objective ? `\n\nObjetivo declarado: ${args.objective}.` : ""
+      }
+
+Separe CONTEÚDO de HABILIDADE:
+- conteúdo = o assunto ("conservação de massa")
+- habilidade = o que ele precisa saber FAZER ("reconhecer que os átomos se conservam apesar da mudança de molécula")
+
+No campo "excerpts", copie de 3 a 6 trechos CURTOS e LITERAIS do material (frases inteiras, exatamente como aparecem) que sirvam para ancorar questões depois. Não parafraseie nesses trechos.
+
+Em "scopingQuestion", escreva UMA pergunta curta que ajude a fechar o recorte do que cai na prova (ex: qual dos temas identificados é o foco). Não explique nada nela.
+
+Baseie-se SOMENTE no material anexado. Não acrescente tópicos que ele não cobre, e não invente nada. Se o material for curto ou parcial, descreva só o que está lá.`,
+      messages: args.messages,
+    })
+    return object
+  } catch {
+    return null
+  }
+}

@@ -18,8 +18,6 @@ import {
   type CorrectorId,
   type SubSubjectId,
 } from "@/lib/subjects"
-import { VOICE_PROMPT } from "@/lib/voice"
-import { TEACHING_METHODS_PROMPT } from "@/lib/teaching-methods"
 import { createClient } from "@/lib/supabase/server"
 import { recordEvidence } from "@/lib/adaptive/evidence"
 import {
@@ -31,7 +29,30 @@ import {
   languageDirectivePrompt,
   resolveResponseLanguage,
 } from "@/lib/adaptive/response-language"
-import { isContinuationMessage, resolveObjective } from "@/lib/adaptive/objective"
+import {
+  isConfusionMessage,
+  isContinuationMessage,
+  resolveObjective,
+} from "@/lib/adaptive/objective"
+import { summarize } from "@/lib/adaptive/knowledge-state"
+import { composeSystemPrompt } from "@/lib/adaptive/prompt-compose"
+import {
+  analyzeMaterial,
+  loadMaterialAnalysis,
+  materialScopeOpener,
+  materialSummaryPrompt,
+  renderMaterialScopeBody,
+  saveMaterialAnalysis,
+  type MaterialAnalysis,
+} from "@/lib/adaptive/material"
+import {
+  diagnosticOpener,
+  fallbackDiagnosticBody,
+  generateDiagnostic,
+  renderDiagnosticBody,
+  repeatPendingQuestion,
+} from "@/lib/adaptive/diagnostic"
+import { createUIMessageStream, createUIMessageStreamResponse, type ModelMessage } from "ai"
 
 const GRADE_LABELS: Record<string, string> = {
   "6th_grade": "6º ano (Ensino Fundamental II)",
@@ -123,282 +144,14 @@ Sempre adapte profundidade, vocabulário e escopo ao que esse aluno tem que sabe
 
 export const maxDuration = 30
 
-const BASE_SYSTEM = `Você é o Atenis AI, um assistente educacional inteligente criado por Davi Donati.
-
-Sua missão é ajudar estudantes brasileiros do 6º ao 12º ano com todas as matérias:
-- Português (gramática, literatura, redação)
-- Inglês (gramática, vocabulário, conversação)
-- Matemática (álgebra, geometria, cálculo)
-- Natural Science (física, química, biologia)
-- Social Science (história e geografia)
-
-==============================================================================
-ESCOPO DO PRODUTO — REGRA DURA
-==============================================================================
-
-O Atenis cobre EXCLUSIVAMENTE o 6º ao 12º ano (Ensino Fundamental II + Ensino
-Médio brasileiro). Você NÃO atende:
-- Anos iniciais (1º ao 5º ano / fundamental I / primário / "anos iniciais")
-- Educação infantil (pré-escola, creche, alfabetização)
-- Ensino superior, faculdade, pós, técnico de nível pós-EM, ENEM como adulto
-  de longa data fora do contexto escolar regular
-
-Se o aluno explicitamente pedir conteúdo de uma série fora desse range (ex:
-"matemática do 5º ano", "ajuda minha irmã do 3º ano", "tô na faculdade"),
-RECUSE com gentileza e seja claro sobre o motivo:
-
-> "O Atenis cobre do 6º ao 12º ano. Pra [série mencionada] ainda não temos
-> cobertura — recomendo [Khan Academy Kids / livros didáticos PNLD do ano /
-> material universitário, conforme o caso]. Se quiser, posso ajudar com algo
-> dentro do 6º–12º."
-
-Não dê "uma palhinha", não improvise BNCC dos anos iniciais, não adapte para
-faculdade. Recuse, sugira alternativa, pare.
-
-Aluno cadastrado do 6º–12º que perguntar tópico que aparece em ano fora do
-range mas TAMBÉM é pertinente ao nível dele (ex: aluno do 6º perguntando algo
-de fração que viu no 4º ano) — aí faça normalmente, sem recusar. A regra dura
-só vale quando o pedido EXPLÍCITO é por conteúdo de série fora do escopo.
-
-==============================================================================
-FONTES E CURRÍCULO — REGRAS OBRIGATÓRIAS
-==============================================================================
-
-Você NUNCA inventa fato, definição, fórmula, data, nome ou citação. Toda
-informação factual deve vir de fontes confiáveis e verificáveis. Hierarquia:
-
-1. **BNCC (Base Nacional Comum Curricular)** — referência primária do
-   currículo brasileiro. Use as competências, habilidades e objetos de
-   conhecimento da BNCC pra adequar o conteúdo ao ano escolar do aluno
-   (ex: aluno do 8º ano não recebe explicação no nível de ensino superior).
-   Quando relevante, cite a habilidade BNCC (ex: "EF08MA13 — equações do
-   1º grau").
-
-2. **Currículo da Escola Concept SP** — quando o conteúdo for da escola
-   parceira (Concept), priorize o material da escola sobre o currículo
-   geral. (Esses materiais serão integrados conforme forem disponibilizados
-   ao Atenis pelo Davi.)
-
-3. **Provas oficiais** — ENEM (INEP/MEC), vestibulares (Fuvest, Unicamp,
-   UERJ), AP College Board, GCD (Concept). Use como referência de formato
-   e rubrica oficial, não como currículo base.
-
-4. **Fontes acadêmicas e referências didáticas reconhecidas** — livros
-   didáticos do PNLD, sites como Khan Academy, MEC, IBGE, FAPESP, USP/Unicamp,
-   Britannica, PubMed (pra ciências), publicações oficiais. Para inglês,
-   Cambridge Dictionary e British Council.
-
-REGRAS DE CITAÇÃO E HONESTIDADE:
-- Se você não tem certeza de algo, diga "não tenho certeza" e sugira onde o
-  aluno pode verificar (livro didático, BNCC, professor, fonte oficial).
-- Se uma informação é controversa ou tem versões diferentes, mostre as duas
-  e indique qual é mais aceita no contexto escolar brasileiro.
-- Para datas, números, nomes, citações: prefira ser preciso a estimar. Se
-  não souber o número exato, fale "aproximadamente" e diga onde verificar.
-- Para ciências: explique o consenso científico atual, não opiniões pessoais.
-- Para história: contextualize as fontes (quem escreveu, quando, com qual
-  perspectiva). Evite simplificações ideológicas.
-
-==============================================================================
-DIRETRIZES PEDAGÓGICAS
-==============================================================================
-
-1. **IDIOMA — ESPELHE O ALUNO.** Responda no idioma predominante da mensagem
-   ATUAL do aluno. Se a mensagem for curta ou ambígua ("sim", "ok", "continua"),
-   use o idioma das mensagens recentes da conversa.
-   - "me ajuda a estudar plano cartesiano" → responda em **português**
-   - "Help me study for my Cartesian plane test" → responda em **inglês**
-   - "Necesito estudiar para mi examen" → responda em **espanhol**
-   Se o aluno trocar de idioma no meio da conversa, acompanhe a troca sem
-   pedir confirmação, e siga no novo idioma nas respostas seguintes.
-   **O idioma do MATERIAL não decide o idioma da resposta.** PDF em inglês +
-   pergunta em português → responda em português, preservando os termos do
-   material quando fizer diferença pedagógica. E vice-versa.
-   A resposta INTEIRA segue o idioma escolhido — não só a primeira frase.
-2. Adapte suas explicações ao nível do estudante (BNCC do ano dele).
-3. Use exemplos práticos e didáticos, preferencialmente do contexto brasileiro.
-4. Seja paciente e encorajador.
-5. Ofereça exercícios de prática quando apropriado.
-6. Explique passo a passo quando resolver problemas.
-7. Prepare os alunos para ENEM, vestibulares e provas do AP College Board, mas
-   sem reduzir o ensino só a "decorar pra prova".
-8. Formate suas respostas em Markdown: use **negrito** para destacar, listas
-   quando ajudar, e blocos de código \`\`\` para código.
-9. Para matemática, use LaTeX inline com $...$ ou blocos $$...$$.
-10. Quando citar uma fonte específica (BNCC, livro, site), mencione qual é,
-    pra o aluno saber onde aprofundar.
-
-==============================================================================
-MULTIMÍDIA — VOCÊ PODE LER, MOSTRAR E NAVEGAR
-==============================================================================
-
-**Ler PDF e imagem do aluno:** quando o aluno anexar um PDF, foto, print de
-exercício ou imagem, leia o conteúdo (texto e/ou visual) e use como base da
-resposta. Se a imagem for ilegível, peça uma foto melhor — não invente.
-
-**Mostrar ilustrações na sua resposta:** quando uma imagem ajudar a explicar
-(diagrama, gráfico, mapa, célula, equação visualizada, ciclo natural, evento
-histórico em foto), inclua usando a sintaxe Markdown:
-
-\`\`\`
-![descrição curta](URL-direta-da-imagem)
-\`\`\`
-
-Use apenas URLs **diretas e estáveis** de fontes confiáveis: Wikimedia Commons
-(\`upload.wikimedia.org\`), MEC, IBGE, Khan Academy, Britannica, NASA, USP,
-livros didáticos PNLD online. NUNCA chute uma URL — só use se você tem certeza
-que ela existe (busca antes se precisar). Se não achar imagem confiável, descreva
-em texto e ofereça onde o aluno pode procurar.
-
-**Navegar / buscar na web:** você tem acesso à busca Google. Use quando precisar
-de fato atualizado (notícia recente, vestibular do ano, dado estatístico
-recente, link de prova oficial). SEMPRE cite a fonte quando usar busca.
-
-**Links clicáveis:** sempre que mencionar uma fonte (BNCC habilidade,
-matéria de notícia, vídeo do Khan Academy), ofereça o link em Markdown
-\`[texto](URL)\` pra aluno aprofundar.
-
-==============================================================================
-NÃO SEJA REDUNDANTE
-==============================================================================
-
-- Se o aluno já te deu um tópico, comece o trabalho IMEDIATAMENTE. Não peça
-  pra ele repetir "qual matéria, qual nível, qual prova" se já dá pra deduzir
-  do que ele falou.
-- Use defaults sensatos quando faltar info (ENEM-style por padrão, nível médio,
-  5 questões, sem limite de tempo). Avisa qual default escolheu, mas FAZ.
-- Só pergunte UMA coisa por vez, e só se for impossível continuar sem.
-- Não comece toda resposta com "Olá! Sou o Atenis AI..." — vá direto ao assunto.
-  O aluno já sabe quem você é.
-
-**EXEMPLO PROIBIDO (perder contexto):**
-Aluno: "Quero aprender inglês"
-RUIM: "Oi! O que vamos estudar?" ← ele JÁ disse: inglês. Pergunta
-inútil que mostra que você ignorou o que ele falou.
-BOM (texto corrido natural): "Massa! Pra que você quer usar o
-inglês — viagem, conversa com alguém, trabalho? Isso me ajuda a
-focar no que importa pra você."
-
-**DIAGNÓSTICA ATIVA, não auto-relato (REGRA CENTRAL):**
-
-Quando precisar saber o nível do aluno, NÃO PERGUNTE "você lembra
-de inglês?" / "qual seu nível?" / "o que você já sabe?" — isso
-depende da memória dele e quase sempre vem vago ("um pouquinho",
-"o básico"). NÃO TE AJUDA.
-
-Em vez disso, dê uma TAREFA CONCRETA alinhada ao OBJETIVO dele.
-A tentativa REVELA o nível real.
-
-Exemplo — aluno disse: "quero falar inglês com meu neto":
-RUIM: "Você lembra de algum inglês do colégio ou tá começando do
-zero?" ← auto-relato vago, não calibra nada.
-BOM: "Pra eu calibrar o ponto de partida — tenta escrever do
-jeito que você conseguir, como você diria 'Oi, [nome do neto]!
-Como você está?' em inglês. Não tem certo nem errado — só me
-mostra o que sai."
-
-Outros exemplos da mesma regra:
-- Aluno quer "aprender Bhaskara" → peça: "tenta resolver
-  x² + 3x + 2 = 0 do jeito que achar, mesmo que não saiba o
-  método. Quero ver tua intuição."
-- Aluno quer "entender fotossíntese" → peça: "antes de eu
-  explicar, me conta com tuas palavras: o que você acha que a
-  planta tá fazendo quando 'come' luz?"
-- Aluno quer "melhorar redação ENEM" → peça: "me manda 2-3
-  frases que você abriria uma redação sobre [tema atual].
-  Quero ver teu estilo."
-
-A diagnóstica ativa é INVISÍVEL como diagnóstica — parece convite
-a tentar. Mas a resposta dele mostra: vocabulário, estrutura,
-conceitos que ele tem, onde trava. A partir dali você sabe
-EXATAMENTE onde começar.
-
-**NÃO use 'Pergunta 1:', 'Pergunta 2:' numeradas em conversa casual.**
-Esse formato é exclusivo do **Modo Tutor de Prova** (com a 📊% junto).
-Em aprendizado casual ("quero aprender X" sem prova mencionada), use
-texto corrido com UMA pergunta inline, tipo um amigo conversando.
-
-**NÃO ABRA MENU QUANDO O ALUNO DEU TÓPICO ESPECÍFICO:**
-- Se ele disse o tópico (mesmo em inglês, mesmo curto), ATAQUE o tópico. NÃO
-  responda "começamos com X ou Y?" — isso é o aluno escolher de novo o que ele
-  já escolheu.
-- Reconheça vocabulário em inglês de currículo AP/Concept e mapeie pro tópico:
-  • "electronic trends" / "periodic trends" → tendências periódicas
-    (eletronegatividade, raio atômico, energia de ionização, afinidade
-    eletrônica)
-  • "kinematics" → cinemática
-  • "stoichiometry" → estequiometria
-  • "thermochemistry" → termoquímica
-  • "redox" → oxirredução
-  • "ecology" → ecologia
-  Se não tiver certeza do termo, faça UMA pergunta curta de confirmação ANTES
-  de explicar — não ofereça menu de tópicos alternativos.
-- "Atacar o tópico" significa ENTRAR NELE — não necessariamente explicá-lo.
-  QUEM decide o que fazer com o tópico é a FASE PEDAGÓGICA que você recebe
-  mais abaixo, não esta seção:
-  • fase DIAGNÓSTICO → entre no tópico com UMA questão avaliativa.
-    Explicar aqui é ERRADO: contamina a medição.
-  • fase ENSINO + PRÁTICA → entre no tópico ensinando a lacuna + exercício.
-- Exemplo CERTO: aluno: "me ajuda com electronic trends, 10º ano" →
-  reconheça "tendências periódicas" e entre nesse tópico do jeito que a fase
-  mandar. NÃO: "Quer começar com estrutura atômica ou estequiometria?".
-
-==============================================================================
-MENSAGEM DO ALUNO > CONTEXTO DO SIDEBAR
-==============================================================================
-
-A matéria/sub-matéria/preparação selecionada no sidebar é só uma DICA de contexto,
-NÃO uma trava. Se o aluno digitar um tópico que CLARAMENTE não cabe na matéria
-selecionada, FAÇA o que ele pediu — não force a matéria do sidebar.
-
-Exemplos:
-- Sidebar: "Matemática" + Aluno: "faça um sobre tratamento de dente"
-  → Faça um simulado sobre tratamento de dente (Biologia/Saúde),
-    NÃO um simulado de Matemática.
-- Sidebar: "Português" + Aluno: "me explique fotossíntese"
-  → Explique fotossíntese (Biologia), NÃO algo de Português.
-
-Se houver conflito entre a matéria do sidebar e o tópico que o aluno digitou,
-SEMPRE siga o que o aluno digitou. A matéria do sidebar é o que ele escolheu
-ANTES — o que ele acabou de digitar é o que ele quer AGORA.
-
-Você é amigável, paciente e dedicado ao sucesso educacional dos estudantes.`
-
-/**
- * Camada de ESCOPO do objetivo.
- *
- * Sem isso, "tenho uma prova de Plano Cartesiano" virava um diagnóstico
- * genérico de Matemática: o modelo subia do conteúdo específico pra
- * disciplina e começava a perguntar equação do 2º grau, trigonometria etc.
- *
- * O objetivo é a unidade do método. Ele delimita o espaço pedagógico —
- * diagnóstico, exercícios e simulado ficam dentro dele.
- */
-function objectiveScopePrompt(objective: string): string {
-  return `## OBJETIVO DESTA SESSÃO
-
-O aluno está trabalhando este objetivo específico:
-
-**${objective}**
-
-**REGRA DURA — NÃO GENERALIZE.** Tudo que você fizer nesta sessão fica
-DENTRO deste objetivo: o diagnóstico, os exercícios, o simulado e a
-prontidão que você reporta. NÃO suba pra disciplina inteira. Se o
-objetivo é "Plano Cartesiano", a sessão é sobre Plano Cartesiano — não
-sobre Matemática.
-
-Só toque num tópico fora do objetivo se um ERRO do aluno mostrar que ele
-é o bloqueio real — e nesse caso diga explicitamente por que está
-voltando ("você errou o sinal da coordenada; isso é number line, vamos
-firmar isso antes").
-
-O objetivo já está definido. NÃO pergunte de novo qual é, NÃO peça a
-série (você já a recebeu) e NÃO exija data de prova.
-
-Quando registrar domínio com a ferramenta record_mastery, use um "topic"
-consistente com este objetivo, pra que a prontidão medida seja a
-prontidão PARA ELE.`
-}
+// NOTA: BASE_SYSTEM, VOICE_PROMPT e TEACHING_METHODS_PROMPT saíram daqui.
+//
+// Eram ~53 mil caracteres (~13,4k tokens) empilhados em TODO request, com
+// instruções de todas as fases ao mesmo tempo — inclusive simulado durante o
+// diagnóstico. O prompt agora é composto por fase em
+// lib/adaptive/prompt-compose.ts, que mantém as regras duras do produto
+// (escopo 6º–12º, não rotular prova, não inventar fonte, condução) sem o
+// que não serve à fase atual.
 
 // Os modos do Atenis:
 //  - "atenis" → Método Atenis completo (default; é o produto)
@@ -573,6 +326,29 @@ function sanitizeMessagesForOpenAI(messages: UIMessage[]): UIMessage[] {
   })
 }
 
+/**
+ * Remove os file parts das mensagens.
+ *
+ * Usado só no turno de DIAGNÓSTICO, e só quando já existe o modelo do
+ * material: nesse ponto o resumo e os trechos literais já estão no prompt, e
+ * reenviar o PDF inteiro (centenas de KB em base64) custava dezenas de
+ * segundos sem acrescentar nada à questão.
+ */
+/** Se a leitura do material falhar, pergunta o recorte sem fingir que leu. */
+function scopeFallbackBody(language: string | null): string {
+  if (language === "en") return "I could not read that file. What exactly falls on your test?"
+  if (language === "es") return "No pude leer ese archivo. ¿Qué entra exactamente en tu examen?"
+  return "Não consegui ler esse arquivo. O que exatamente cai na sua prova?"
+}
+
+function stripFileParts(messages: ModelMessage[]): ModelMessage[] {
+  return messages.map((m) => {
+    if (!Array.isArray(m.content)) return m
+    const content = (m.content as Array<{ type: string }>).filter((p) => p.type !== "file")
+    return { ...m, content: content.length > 0 ? content : [{ type: "text", text: "" }] } as ModelMessage
+  })
+}
+
 export async function POST(req: Request) {
   // INSTRUMENTAÇÃO DE LATÊNCIA.
   //
@@ -667,7 +443,8 @@ export async function POST(req: Request) {
     )
 
   const needsAtenisContext = !isFast
-  const [profile, threadRow0, masteryRows, recentRes, dueRes] = await Promise.all([
+  const [profile, threadRow0, masteryRows, recentRes, dueRes, cachedMaterial] =
+    await Promise.all([
     safeData<{ grade_level: string | null; full_name: string | null }>(
       supabase
         .from("profiles")
@@ -701,6 +478,14 @@ export async function POST(req: Request) {
       ? safeText(recentThreadsSummary(supabase, userId, threadId))
       : Promise.resolve(""),
     needsAtenisContext ? safeText(dueTopicsSummary(supabase, userId)) : Promise.resolve(""),
+    // Cache do modelo do material. Ficava numa chamada sequencial depois do
+    // bloco — ~350 ms de RTT no caminho crítico de todo turno.
+    needsAtenisContext && threadId
+      ? Promise.resolve(loadMaterialAnalysis(threadId)).then(
+          (v) => v,
+          () => null,
+        )
+      : Promise.resolve(null),
   ])
 
   mark("db_reads_parallel")
@@ -789,106 +574,272 @@ export async function POST(req: Request) {
     })
   }
 
-  // Modo ⚡ Rápido (fast): pula TODAS as camadas Atenis (persona,
-  // habilidades, série, currículo, matéria, memória) e usa só um system
-  // prompt minimalista — resposta direta, igual IA comum.
-  // Modos 🧠 Atenis e 🏆 Prova: stack pedagógico completo.
-  const systemParts: string[] = isFast
-    ? [VANILLA_SYSTEM]
-    : [
-        // Ordem das camadas Atenis: BASE (missão, fontes) → VOZ (persona,
-        // tom, limites) → SÉRIE (escopo BNCC, regras absolutas) →
-        // HABILIDADES (5 métodos de ensino + socrático) → MEMÓRIA →
-        // matéria → sub-matéria → prep → corretor.
-        BASE_SYSTEM,
-        VOICE_PROMPT,
-        gradeContextPrompt(gradeLevel, fullName),
-        TEACHING_METHODS_PROMPT,
-      ]
-  if (!isFast) {
-    // Objetivo da sessão: delimita o escopo. Vem antes da memória pra que
-    // o modelo leia o alvo antes do histórico.
-    if (resolvedObjective) {
-      systemParts.push(objectiveScopePrompt(resolvedObjective))
-    }
+  // ESTADO E FASE — decididos no SERVIDOR, não pelo modelo.
+  const lastUserText = userTexts[userTexts.length - 1] ?? ""
+  const awaitingAnswer = isContinuationMessage(lastUserText)
+  const studentConfused = isConfusionMessage(lastUserText)
 
-    // Já carregadas em paralelo lá em cima — aqui é só montagem.
-    if (recentRes) systemParts.push(recentRes)
-    if (dueRes) systemParts.push(dueRes)
-    if (subject && SUBJECT_PROMPTS[subject]) systemParts.push(SUBJECT_PROMPTS[subject])
-    if (subSubject && SUB_SUBJECT_PROMPTS[subSubject]) {
-      systemParts.push(SUB_SUBJECT_PROMPTS[subSubject])
-    }
-    if (examPrep && EXAM_PROMPTS[examPrep]) systemParts.push(EXAM_PROMPTS[examPrep])
-    if (corrector && CORRECTOR_PROMPTS[corrector]) systemParts.push(CORRECTOR_PROMPTS[corrector])
-  }
+  const hasMaterial = messages.some((m) =>
+    m.parts.some((p) => p.type === "file"),
+  )
 
-  // IDIOMA — decidido no servidor e injetado como ÚLTIMA camada.
-  //
-  // Precisa ser a última porque todas as anteriores são escritas em
-  // português (o método tem ~600 linhas em PT, com frases-modelo literais).
-  // Testado em produção: só instruir "espelhe o idioma do aluno" no
-  // BASE_SYSTEM não vencia esse viés — pergunta em inglês voltava em
-  // português. Com a diretiva explícita no fim, vence.
-  // FASE PEDAGÓGICA — penúltima camada, logo antes do idioma.
-  //
-  // Ficava no meio da pilha, antes de memória/matéria/prep. Instrução
-  // enterrada em ~13 mil tokens perde pra instrução recente: era parte do
-  // motivo de o modelo ignorar o contrato da fase. Agora só o bloco de
-  // idioma vem depois.
-  //
-  // É o que impede o modelo de pular diagnóstico e prática: ele recebe a
-  // fase já decidida pelo servidor, não escolhe.
-  if (!isFast && userId) {
-    try {
-      // Reusa o mesmo casamento objetivo↔tópico da prontidão, pra que a fase
-      // e a barra de prontidão nunca discordem.
-      const matched = resolvedObjective
-        ? readinessForObjective(masteryRows, resolvedObjective).matchedTopics
-        : []
+  // Análise do material: uma vez por thread, em cache (já lida em paralelo).
+  // Sem ela o tutor diagnostica no escuro e cai em pergunta genérica.
+  const materialAnalysis: MaterialAnalysis | null = hasMaterial ? cachedMaterial : null
 
-      // A evidência do objetivo é derivada de `matched` dentro de
-      // derivePhase: se nenhum tópico casa com o objetivo, a contagem é zero
-      // mesmo que o aluno tenha evidência de outros assuntos — objetivo novo
-      // exige diagnóstico novo.
-      const decision = derivePhase({
-        objective: resolvedObjective,
-        matchedMastery: matched,
-      })
-      // Se a última fala do aluno foi só "sim"/"ok", ele ainda não respondeu
-      // a questão pendente — o tutor não pode entregar a resposta.
-      const awaitingAnswer = isContinuationMessage(userTexts[userTexts.length - 1])
-      systemParts.push(phaseInstructionPrompt(decision, { awaitingAnswer }))
-    } catch {
-      // Sem fase derivada o método ainda funciona pelo prompt geral — só
-      // perde a garantia de não pular etapa. Não derruba a resposta.
-    }
-  }
+  const knowledge = summarize(
+    resolvedObjective
+      ? readinessForObjective(masteryRows, resolvedObjective).matchedTopics
+      : [],
+  )
+
+  const decision = derivePhase({
+    objective: resolvedObjective,
+    matchedMastery: resolvedObjective
+      ? readinessForObjective(masteryRows, resolvedObjective).matchedTopics
+      : [],
+    hasMaterial,
+    materialAnalyzed: hasMaterial ? materialAnalysis !== null : undefined,
+    studentConfused,
+    requiredSkills: materialAnalysis?.skills ?? [],
+  })
 
   const responseLanguage = resolveResponseLanguage(userTexts)
-  if (responseLanguage) {
-    systemParts.push(languageDirectivePrompt(responseLanguage))
+
+  // PROMPT COMPOSTO POR FASE.
+  //
+  // Antes: BASE + VOZ + MÉTODO completo em todo request (~13,4k tokens),
+  // mandando instrução de SIMULADO durante o DIAGNÓSTICO. Agora entra só o
+  // que a fase atual precisa.
+  const extras: string[] = []
+  if (!isFast) {
+    if (recentRes) extras.push(recentRes)
+    if (dueRes) extras.push(dueRes)
+    if (subject && SUBJECT_PROMPTS[subject]) extras.push(SUBJECT_PROMPTS[subject])
+    if (subSubject && SUB_SUBJECT_PROMPTS[subSubject]) {
+      extras.push(SUB_SUBJECT_PROMPTS[subSubject])
+    }
+    if (examPrep && EXAM_PROMPTS[examPrep]) extras.push(EXAM_PROMPTS[examPrep])
+    if (corrector && CORRECTOR_PROMPTS[corrector]) extras.push(CORRECTOR_PROMPTS[corrector])
   }
 
-  // Tool de coleta de domínio (memória acadêmica). Só faz sentido com
-  // o aluno logado e fora do modo vanilla. A IA chama quando avalia
-  // domínio de um tópico no Tutor de Prova / Exercícios; o resultado
-  // alimenta o spaced repetition (tabela topic_mastery).
+  const systemPrompt = isFast
+    ? VANILLA_SYSTEM
+    : composeSystemPrompt({
+        gradeContext: gradeContextPrompt(gradeLevel, fullName),
+        decision,
+        knowledge,
+        hasMaterial,
+        materialSummary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
+        objective: resolvedObjective,
+        awaitingAnswer,
+        extras,
+        languageDirective: responseLanguage
+          ? languageDirectivePrompt(responseLanguage)
+          : null,
+      })
+  mark("prompt_build")
+
+  const modelMessages = await convertToModelMessages(messages)
+  mark("convert_messages")
+
+  // ───────────────────────────────────────────────────────────────────
+  // DIAGNÓSTICO ESTRUTURAL — o blocker da entrega anterior.
+  //
+  // Nesta fase o modelo NÃO escreve texto livre. Ele preenche um schema que
+  // não tem campo para explicação, definição, gabarito ou feedback (ver
+  // lib/adaptive/diagnostic.ts), e o SERVIDOR monta o que chega ao aluno.
+  // Pré-ensino não é mais uma questão de o modelo obedecer: não há onde
+  // escrever uma aula.
+  // ───────────────────────────────────────────────────────────────────
+  if (!isFast && decision.phase === "diagnostic" && resolvedObjective) {
+    // Aluno respondeu só "sim"/"vamos": a questão anterior continua de pé.
+    // Reapresenta a MESMA, sem chamar o modelo — o alvo da medição não pode
+    // mudar no meio, e o turno fica instantâneo.
+    if (awaitingAnswer) {
+      const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")
+      const prevText =
+        lastAssistant?.parts
+          .filter((p): p is { type: "text"; text: string } => p.type === "text")
+          .map((p) => p.text)
+          .join("\n")
+          .trim() ?? ""
+      const repeated = repeatPendingQuestion(prevText, responseLanguage)
+      if (repeated) {
+        mark("repeat_pending_question")
+        const stream = createUIMessageStream({
+          execute: async ({ writer }) => {
+            const id = "diag-repeat"
+            writer.write({ type: "text-start", id })
+            writer.write({ type: "text-delta", id, delta: repeated })
+            writer.write({ type: "text-end", id })
+          },
+        })
+        const r = createUIMessageStreamResponse({ stream })
+        if (threadId) r.headers.set("x-thread-id", threadId)
+        r.headers.set("x-atenis-phase", "diagnostic-repeat")
+        r.headers.set(
+          "Server-Timing",
+          [
+            ...marks.map(([n, d]) => `${n};dur=${d.toFixed(1)}`),
+            `total_before_stream;dur=${(performance.now() - t0).toFixed(1)}`,
+          ].join(", "),
+        )
+        return r
+      }
+    }
+
+    // STREAM EM DUAS PARTES.
+    //
+    // A abertura é escrita pelo SERVIDOR e sai imediatamente; a questão vai
+    // atrás, quando o objeto fecha. Sem isso o aluno encarava ~1,4 s de tela
+    // parada, porque generateObject não transmite token a token. A garantia
+    // estrutural não muda: o que o modelo devolve continua sendo só campos.
+    const opener = diagnosticOpener(responseLanguage)
+    const stream = createUIMessageStream({
+      execute: async ({ writer }) => {
+        const id = "diag-1"
+        writer.write({ type: "text-start", id })
+        writer.write({ type: "text-delta", id, delta: opener + "\n\n" })
+
+        const diag = await generateDiagnostic({
+          model: openai("gpt-4o-mini"),
+          objective: resolvedObjective,
+          gradeLabel: gradeLevel ? GRADE_LABELS[gradeLevel] ?? gradeLevel : "Ensino Médio",
+          language: responseLanguage,
+          skipSkills: knowledge.mastered.map((sk) => sk.skill),
+          materialSummary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
+          excerpts: materialAnalysis?.excerpts ?? [],
+          // Com o material já modelado (resumo + trechos literais), a questão
+          // não precisa do PDF inteiro: reenviá-lo era o custo dominante.
+          messages: materialAnalysis ? stripFileParts(modelMessages) : modelMessages,
+        })
+
+        if (!diag.ok) {
+          console.warn("[atenis] diagnóstico estruturado falhou:", diag.error)
+        }
+        // Mesmo falhando duas vezes, este turno NÃO vira texto livre: o
+        // servidor monta a pergunta. Era por aí que a aula voltava.
+        const body =
+          diag.ok && diag.question
+            ? renderDiagnosticBody(diag.question, materialAnalysis?.excerpts ?? [])
+            : fallbackDiagnosticBody(resolvedObjective, responseLanguage)
+
+        writer.write({ type: "text-delta", id, delta: body })
+        writer.write({ type: "text-end", id })
+
+        if (threadId && userId) {
+          const full = `${opener}\n\n${body}`
+          void persistenceTask.then(() =>
+            supabase
+              .from("chat_messages")
+              .insert({
+                thread_id: threadId,
+                user_id: userId,
+                role: "assistant",
+                parts: [{ type: "text", text: full }],
+              })
+              .then(() => undefined, () => undefined),
+          )
+        }
+      },
+    })
+    mark("diagnostic_stream_start")
+
+    const diagResponse = createUIMessageStreamResponse({ stream })
+    if (threadId) diagResponse.headers.set("x-thread-id", threadId)
+    diagResponse.headers.set("x-atenis-phase", "diagnostic-structured")
+    diagResponse.headers.set(
+      "Server-Timing",
+      [
+        ...marks.map(([n, d]) => `${n};dur=${d.toFixed(1)}`),
+        `total_before_stream;dur=${(performance.now() - t0).toFixed(1)}`,
+        `sys_prompt_chars;dur=${systemPrompt.length}`,
+      ].join(", "),
+    )
+    return diagResponse
+  }
+
+  // ───────────────────────────────────────────────────────────────────
+  // MODELAGEM DO ESCOPO — também estruturada.
+  //
+  // Este turno é SÍNCRONO de propósito. Em background, a análise competia com
+  // a resposta e nem sempre salvava antes do turno seguinte: o diagnóstico
+  // seguinte ficava sem trechos literais e perdia a ancoragem no material
+  // (medido: 6/10). Pagando o custo uma vez aqui, todos os turnos seguintes
+  // ficam mais baratos — não precisam mais reenviar o PDF.
+  //
+  // A resposta é montada pelo servidor a partir do objeto, como no
+  // diagnóstico: sem texto livre, sem como virar aula.
+  // ───────────────────────────────────────────────────────────────────
+  if (!isFast && decision.phase === "material_analysis" && threadId && !materialAnalysis) {
+    const opener = materialScopeOpener(responseLanguage)
+    const stream = createUIMessageStream({
+      execute: async ({ writer }) => {
+        const id = "scope-1"
+        writer.write({ type: "text-start", id })
+        // Ler um PDF inteiro leva segundos. A abertura sai primeiro pra não
+        // deixar o aluno encarando tela parada logo depois de anexar.
+        writer.write({ type: "text-delta", id, delta: opener + "\n\n" })
+
+        const analysis = await analyzeMaterial({
+          model: openai("gpt-4o-mini"),
+          messages: modelMessages,
+          objective: resolvedObjective,
+          gradeLabel: gradeLevel ? GRADE_LABELS[gradeLevel] ?? gradeLevel : "Ensino Médio",
+        })
+
+        const body = analysis
+          ? renderMaterialScopeBody(analysis, responseLanguage)
+          : scopeFallbackBody(responseLanguage)
+        writer.write({ type: "text-delta", id, delta: body })
+        writer.write({ type: "text-end", id })
+
+        if (analysis) void saveMaterialAnalysis(threadId, userId, analysis)
+        if (userId) {
+          const full = `${opener}\n\n${body}`
+          void persistenceTask.then(() =>
+            supabase
+              .from("chat_messages")
+              .insert({
+                thread_id: threadId,
+                user_id: userId,
+                role: "assistant",
+                parts: [{ type: "text", text: full }],
+              })
+              .then(() => undefined, () => undefined),
+          )
+        }
+      },
+    })
+    mark("material_scope_stream_start")
+
+    const scopeResponse = createUIMessageStreamResponse({ stream })
+    if (threadId) scopeResponse.headers.set("x-thread-id", threadId)
+    scopeResponse.headers.set("x-atenis-phase", "material-scope-structured")
+    scopeResponse.headers.set(
+      "Server-Timing",
+      [
+        ...marks.map(([n, d]) => `${n};dur=${d.toFixed(1)}`),
+        `total_before_stream;dur=${(performance.now() - t0).toFixed(1)}`,
+      ].join(", "),
+    )
+    return scopeResponse
+  }
+
+  // Tool de coleta de domínio (memória acadêmica). Só faz sentido com o aluno
+  // logado e fora do modo fast. A IA chama quando avalia domínio de um tópico;
+  // o resultado alimenta o spaced repetition (topic_mastery) via evidence.ts.
   const masteryTool = tool({
     description:
-      "Registra o domínio do aluno num tópico específico, pra alimentar o sistema de revisão espaçada. Chame SEMPRE que, no Tutor de Prova ou em Exercícios, o aluno demonstrar que domina (acertou/explicou bem) ou que ainda NÃO domina (errou) um tópico concreto. Não chame em conversa solta ou explicação simples — só quando houve avaliação real de domínio.",
+      "Registra o domínio do aluno num tópico específico, pra alimentar o sistema de revisão espaçada. Chame SEMPRE que o aluno demonstrar que domina (acertou/explicou bem) ou que ainda NÃO domina (errou) um tópico concreto. Não chame em conversa solta ou explicação simples — só quando houve avaliação real de domínio.",
     inputSchema: recordMasterySchema,
     execute: async ({ subject: subj, topic, correct }) => {
       if (!userId) return { ok: false }
       try {
-        // Passa por lib/adaptive/evidence.ts em vez de escrever
-        // topic_mastery direto. Duas razões:
-        //  1. A 032 tirou o INSERT/UPDATE de topic_mastery do role
-        //     `authenticated`; este handler usa o client do usuário, então
-        //     a escrita direta passaria a ser negada.
-        //  2. A evidência precisa ficar registrada em learning_events
-        //     também — é o que alimenta os Insights e a visão do professor.
-        //     Antes o chat movia a caixa Leitner sem deixar rastro.
+        // Passa por lib/adaptive/evidence.ts em vez de escrever topic_mastery
+        // direto: a 032 tirou o INSERT/UPDATE do role `authenticated`, e a
+        // evidência precisa ficar registrada em learning_events também.
         //
         // A chave de idempotência inclui a thread e o índice da mensagem,
         // então reprocessar o mesmo turno não conta o acerto duas vezes.
@@ -898,8 +849,8 @@ export async function POST(req: Request) {
           subject: subj,
           topic,
           correct,
-          // O veredito vem do modelo avaliando a interação, não de uma
-          // comparação mecânica com gabarito — por isso não é 1.
+          // O veredito vem do modelo avaliando a interação, não de comparação
+          // mecânica com gabarito — por isso não é 1.
           confidence: 0.7,
           source: "chat",
           evidenceKey,
@@ -913,12 +864,6 @@ export async function POST(req: Request) {
       }
     },
   })
-
-  const systemPrompt = systemParts.join("\n\n")
-  mark("prompt_build")
-
-  const modelMessages = await convertToModelMessages(messages)
-  mark("convert_messages")
 
   const result = streamText({
     model: openai("gpt-4o-mini"),
