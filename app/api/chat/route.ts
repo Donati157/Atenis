@@ -730,17 +730,16 @@ export async function POST(req: Request) {
 
         if (threadId && userId) {
           const full = `${opener}\n\n${body}`
-          void persistenceTask.then(() =>
-            supabase
-              .from("chat_messages")
-              .insert({
-                thread_id: threadId,
-                user_id: userId,
-                role: "assistant",
-                parts: [{ type: "text", text: full }],
-              })
-              .then(() => undefined, () => undefined),
-          )
+          await persistenceTask
+          await supabase
+            .from("chat_messages")
+            .insert({
+              thread_id: threadId,
+              user_id: userId,
+              role: "assistant",
+              parts: [{ type: "text", text: full }],
+            })
+            .then(() => undefined, () => undefined)
         }
       },
     })
@@ -789,26 +788,34 @@ export async function POST(req: Request) {
           gradeLabel: gradeLevel ? GRADE_LABELS[gradeLevel] ?? gradeLevel : "Ensino Médio",
         })
 
+        // AWAIT, não fire-and-forget.
+        //
+        // Em serverless o processo pode ser congelado assim que o handler
+        // devolve, e uma promise solta morre com ele. Medido em produção: o
+        // cache do material não persistia, o turno seguinte ficava sem
+        // trechos literais e a questão perdia a ancoragem (4/10 em produção
+        // contra 10/10 local, que é onde o processo continua vivo).
+        if (analysis) {
+          await saveMaterialAnalysis(threadId, userId, analysis)
+        }
+
         const body = analysis
           ? renderMaterialScopeBody(analysis, responseLanguage)
           : scopeFallbackBody(responseLanguage)
         writer.write({ type: "text-delta", id, delta: body })
         writer.write({ type: "text-end", id })
-
-        if (analysis) void saveMaterialAnalysis(threadId, userId, analysis)
         if (userId) {
           const full = `${opener}\n\n${body}`
-          void persistenceTask.then(() =>
-            supabase
-              .from("chat_messages")
-              .insert({
-                thread_id: threadId,
-                user_id: userId,
-                role: "assistant",
-                parts: [{ type: "text", text: full }],
-              })
-              .then(() => undefined, () => undefined),
-          )
+          await persistenceTask
+          await supabase
+            .from("chat_messages")
+            .insert({
+              thread_id: threadId,
+              user_id: userId,
+              role: "assistant",
+              parts: [{ type: "text", text: full }],
+            })
+            .then(() => undefined, () => undefined)
         }
       },
     })

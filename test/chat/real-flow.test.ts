@@ -7,6 +7,8 @@
 // PEDIA algo, não que o sistema FAZIA. Aqui observamos o payload real.
 
 import { describe, it, expect, vi, beforeEach } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { simulateReadableStream } from "ai"
 
 interface Capture {
@@ -698,5 +700,33 @@ describe("'sim' reapresenta a MESMA questão, sem chamar o modelo", () => {
       T1(), botMsg("a1", "Qual parte?"), T2(), botMsg("a2", "Beleza."), userMsg("m3", "sim"),
     ])
     expect(res.headers.get("x-atenis-phase")).toBe("diagnostic-structured")
+  })
+})
+
+describe("persistência sobrevive ao serverless", () => {
+  it("o cache do material é AGUARDADO antes do stream fechar", async () => {
+    // Em serverless uma promise solta morre quando o handler devolve. Medido:
+    // com `void`, o cache não persistia em produção (4/10 de ancoragem) e
+    // funcionava local (10/10), onde o processo continua vivo.
+    const src = readFileSync(
+      join(import.meta.dirname, "..", "..", "app/api/chat/route.ts"),
+      "utf8",
+    )
+    expect(src).toMatch(/await saveMaterialAnalysis\(/)
+    expect(src).not.toMatch(/void saveMaterialAnalysis\(/)
+  })
+
+  it("as mensagens do assistente também são aguardadas dentro do stream", async () => {
+    const src = readFileSync(
+      join(import.meta.dirname, "..", "..", "app/api/chat/route.ts"),
+      "utf8",
+    )
+    // Dentro dos streams estruturados, nada de fire-and-forget.
+    const scopeBlock = src.slice(
+      src.indexOf('material_analysis" && threadId'),
+      src.indexOf("const masteryTool"),
+    )
+    expect(scopeBlock).not.toMatch(/void persistenceTask/)
+    expect(scopeBlock).toMatch(/await persistenceTask/)
   })
 })
