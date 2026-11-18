@@ -756,3 +756,20 @@ describe("robustez da análise do material", () => {
     expect(filePartsIn(objectCalls[0]?.prompt)).toHaveLength(0)
   })
 })
+
+describe("evidência: continuidade e confusão não contam", () => {
+  it("a tool recusa registrar domínio quando o aluno só disse 'sim'", async () => {
+    // Guarda de servidor: antes isto dependia de o modelo não chamar a tool.
+    const src = readFileSync(
+      join(import.meta.dirname, "..", "..", "app/api/chat/route.ts"),
+      "utf8",
+    )
+    const bloco = src.slice(src.indexOf("const masteryTool"), src.indexOf("const result = streamText"))
+    expect(bloco).toMatch(/if \(awaitingAnswer \|\| studentConfused\)/)
+    expect(bloco).toMatch(/return \{\s*ok: false/)
+    // E a recusa acontece ANTES de qualquer escrita.
+    expect(bloco.indexOf("awaitingAnswer || studentConfused")).toBeLessThan(
+      bloco.indexOf("recordEvidence"),
+    )
+  })
+})

@@ -158,3 +158,42 @@ describe("anexo sem texto não vira objetivo", () => {
     expect(r.objective).toBe(ESPECIFICO)
   })
 })
+
+describe("prontidão: cobertura e consistência", () => {
+  it("dominar parte do escopo não dá prontidão cheia", async () => {
+    const { summarize } = await import("../../lib/adaptive/knowledge-state")
+    const row = (t: string) => ({
+      subject: "Português", topic: t, box: 5, times_seen: 6, times_correct: 6,
+      last_seen: new Date().toISOString(), next_review: null,
+    })
+    const exigidas = ["metáfora", "anáfora", "hipérbole", "antítese"]
+    const soUma = summarize([row("metáfora")], exigidas)
+    const todas = summarize(exigidas.map(row), exigidas)
+    expect(soUma.readiness).toBeLessThan(todas.readiness!)
+    expect(todas.readiness).toBe(100)
+  })
+
+  it("sem escopo modelado, nada é penalizado por cobertura", async () => {
+    const { summarize } = await import("../../lib/adaptive/knowledge-state")
+    const r = summarize(
+      [{ subject: "P", topic: "metáfora", box: 5, times_seen: 6, times_correct: 6,
+         last_seen: new Date().toISOString(), next_review: null }],
+      [],
+    )
+    expect(r.readiness).toBe(100)
+  })
+
+  it("uma única tentativa vale menos que evidência repetida", async () => {
+    const { summarize } = await import("../../lib/adaptive/knowledge-state")
+    const mk = (seen: number) => [{
+      subject: "P", topic: "metáfora", box: 5, times_seen: seen, times_correct: seen,
+      last_seen: new Date().toISOString(), next_review: null,
+    }]
+    expect(summarize(mk(1)).readiness!).toBeLessThan(summarize(mk(5)).readiness!)
+  })
+
+  it("sem evidência, prontidão é null — nunca 0", async () => {
+    const { summarize } = await import("../../lib/adaptive/knowledge-state")
+    expect(summarize([]).readiness).toBeNull()
+  })
+})

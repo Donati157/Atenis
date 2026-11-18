@@ -64,7 +64,11 @@ const GRADE_LABELS: Record<string, string> = {
   "12th_grade": "12º ano (3º ano do Ensino Médio)",
 }
 
-function gradeContextPrompt(gradeLevel: string | null, fullName: string | null): string {
+function gradeContextPrompt(
+  gradeLevel: string | null,
+  fullName: string | null,
+  role: string | null = null,
+): string {
   const name = fullName || "o aluno"
   const label = gradeLevel ? GRADE_LABELS[gradeLevel] ?? gradeLevel : "não informada (admin/staff)"
 
@@ -85,10 +89,37 @@ function gradeContextPrompt(gradeLevel: string | null, fullName: string | null):
 - Mesmo o estilo (5 alternativas, texto-base, etc.) deve ser usado SEM
   vincular ao nome do exame. É só "uma prova de múltipla escolha".`
 
+  // Aluno INDEPENDENTE: cadastro fora de escola parceira, onde a série é
+  // opcional por design (ver components/sign-up-form.tsx). Ele é o público
+  // do lançamento aberto, não um caso de borda.
+  //
+  // Antes caía no mesmo ramo de admin/staff e o prompt dizia "provavelmente
+  // conta de admin/teste", mandando interrogar a série antes de qualquer
+  // coisa — justamente o oposto de "não peça o que já tem" e um péssimo
+  // primeiro contato pra quem acabou de se cadastrar.
+  const isStudentWithoutGrade =
+    !gradeLevel && (role === "student" || role === null || role === undefined)
+
   let levelGuidance = ""
-  if (!gradeLevel) {
+  if (isStudentWithoutGrade) {
     levelGuidance = `
-**Série não informada — provavelmente conta de admin/teste.**
+**Série não informada — aluno sem vínculo escolar.** Isso é normal: no
+cadastro aberto a série é opcional. Ele é um aluno de verdade, NUNCA uma
+conta de teste, e não deve ser tratado como tal.
+
+COMO CONDUZIR:
+- NÃO trave esperando a série. Comece o trabalho com o que ele pediu.
+- Se a série mudar o que você faria (profundidade, vocabulário, escopo),
+  encaixe a pergunta de forma leve DENTRO da primeira resposta — uma linha,
+  no começo: "Pra eu calibrar: você está em que ano?". Nunca um
+  interrogatório, nunca mais de uma vez na conversa.
+- Enquanto não souber, use nível de Ensino Médio como default e siga.
+- Se ele mencionar a série em qualquer momento (número solto, "8º ano",
+  "2º EM", "10th grade"), interprete e adote sem perguntar de novo.
+- Se disser que está fora do 6º–12º, vale a regra de escopo do produto.`
+  } else if (!gradeLevel) {
+    levelGuidance = `
+**Série não informada — conta de staff (professor/admin/liderança).**
 
 INTERPRETAÇÃO DA SÉRIE (faça antes de qualquer outra coisa):
 - Leia TODAS as mensagens do aluno até agora e tente INFERIR a série. Respostas curtas e ambíguas DEVEM ser interpretadas, não rejeitadas:
@@ -445,13 +476,15 @@ export async function POST(req: Request) {
   const needsAtenisContext = !isFast
   const [profile, threadRow0, masteryRows, recentRes, dueRes, cachedMaterial] =
     await Promise.all([
-    safeData<{ grade_level: string | null; full_name: string | null }>(
+    safeData<{ grade_level: string | null; full_name: string | null; role: string | null }>(
       supabase
         .from("profiles")
-        .select("grade_level, full_name")
+        // `role` entra aqui pra distinguir aluno independente (série opcional)
+        // de conta de staff. Mesma query — nenhum round trip a mais.
+        .select("grade_level, full_name, role")
         .eq("id", userId)
         .maybeSingle(),
-      { grade_level: null, full_name: null },
+      { grade_level: null, full_name: null, role: null },
     ),
     threadId
       ? safeData<{ objective: string | null }>(
@@ -492,6 +525,7 @@ export async function POST(req: Request) {
 
   const gradeLevel = profile?.grade_level ?? null
   const fullName = profile?.full_name ?? null
+  const userRole = profile?.role ?? null
 
   // OBJETIVO DA SESSÃO — estável entre turnos.
   //
@@ -587,10 +621,13 @@ export async function POST(req: Request) {
   // Sem ela o tutor diagnostica no escuro e cai em pergunta genérica.
   const materialAnalysis: MaterialAnalysis | null = hasMaterial ? cachedMaterial : null
 
+  // A prontidão leva em conta a COBERTURA do escopo que o material exige —
+  // dominar 2 de 8 habilidades não é 100% de prontidão pra prova.
   const knowledge = summarize(
     resolvedObjective
       ? readinessForObjective(masteryRows, resolvedObjective).matchedTopics
       : [],
+    cachedMaterial?.skills ?? [],
   )
 
   const decision = derivePhase({
@@ -626,7 +663,7 @@ export async function POST(req: Request) {
   const systemPrompt = isFast
     ? VANILLA_SYSTEM
     : composeSystemPrompt({
-        gradeContext: gradeContextPrompt(gradeLevel, fullName),
+        gradeContext: gradeContextPrompt(gradeLevel, fullName, userRole),
         decision,
         knowledge,
         hasMaterial,
@@ -848,6 +885,24 @@ export async function POST(req: Request) {
     inputSchema: recordMasterySchema,
     execute: async ({ subject: subj, topic, correct }) => {
       if (!userId) return { ok: false }
+
+      // GUARDA DE EVIDÊNCIA — servidor, não confiança no modelo.
+      //
+      // Evidência é desempenho DEMONSTRADO pelo aluno. "sim", "ok", "entendi",
+      // "acho que entendi" e "não entendi" não são respostas acadêmicas: não
+      // provam domínio nem falta dele. O modelo ocasionalmente chamava a tool
+      // nesses turnos e a prontidão subia sem o aluno ter feito nada — que é
+      // exatamente o que a regra "readiness só sobe com evidência" proíbe.
+      //
+      // Aqui a chamada é recusada antes de tocar o banco.
+      if (awaitingAnswer || studentConfused) {
+        return {
+          ok: false,
+          reason:
+            "A última mensagem do aluno foi continuidade ou confusão, não uma resposta avaliável. Faça a pergunta e espere a resposta antes de registrar domínio.",
+        }
+      }
+
       try {
         // Passa por lib/adaptive/evidence.ts em vez de escrever topic_mastery
         // direto: a 032 tirou o INSERT/UPDATE do role `authenticated`, e a

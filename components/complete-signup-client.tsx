@@ -146,8 +146,17 @@ export function CompleteSignupClient() {
         .maybeSingle()
 
       const role = (profile?.role as string | null) ?? "student"
-      const studentOk =
-        role === "student" && (profile?.grade_level as string | null)
+      // A série NÃO é critério de completude do aluno.
+      //
+      // No cadastro aberto ela é opcional por design (ver sign-up-form.tsx,
+      // campo marcado "(opcional)"). Exigi-la aqui prendia o aluno
+      // independente num formulário pedindo exatamente o que o produto
+      // acabara de dizer que era dispensável — e bastava o localStorage
+      // sumir (outro navegador, aba anônima, voltar depois) pra cair nisso.
+      //
+      // Quem precisa da série é a calibragem do tutor, e ela já lida com a
+      // ausência: pergunta uma vez, de leve, e segue com o default.
+      const studentOk = role === "student"
       const professorOk =
         role === "professor" &&
         Array.isArray(profile?.teaching_grades) &&
@@ -186,10 +195,7 @@ export function CompleteSignupClient() {
     e.preventDefault()
     setFormError(null)
 
-    if (formRole === "student" && !gradeLevel) {
-      setFormError("Selecione sua série.")
-      return
-    }
+    // Série é opcional pro aluno — ver comentário em `studentOk` acima.
     if (formRole === "professor" && totalAssignments === 0) {
       setFormError("Selecione pelo menos uma matéria em alguma série.")
       return
@@ -288,7 +294,9 @@ export function CompleteSignupClient() {
       <CardHeader>
         <CardTitle className="text-2xl">Faltam algumas infos</CardTitle>
         <CardDescription>
-          Pra entrar no Atenis precisamos saber {formRole === "student" ? "sua série" : "as séries que você leciona"}.
+          {formRole === "student"
+            ? "Só falta confirmar seu perfil. A série é opcional — ajuda o Atenis a calibrar o nível."
+            : "Pra entrar no Atenis precisamos saber as séries que você leciona."}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -354,7 +362,12 @@ export function CompleteSignupClient() {
 
           {formRole === "student" && (
             <div className="flex flex-col gap-2">
-              <Label htmlFor="grade">Sua série</Label>
+              <Label htmlFor="grade">
+                Sua série{" "}
+                <span className="text-xs text-muted-foreground font-normal">
+                  (opcional)
+                </span>
+              </Label>
               <select
                 id="grade"
                 value={gradeLevel}
@@ -364,7 +377,7 @@ export function CompleteSignupClient() {
                 required
               >
                 <option value="" disabled>
-                  — Selecione sua série —
+                  — Selecione (opcional) —
                 </option>
                 {GRADE_LEVELS.map((g) => (
                   <option key={g.value} value={g.value}>

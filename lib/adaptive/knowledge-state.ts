@@ -87,7 +87,49 @@ export function largestGap(states: SkillState[]): SkillState | null {
   })[0]
 }
 
-export function summarize(mastery: MasteryRow[]): KnowledgeSummary {
+/**
+ * Penalidade de COBERTURA.
+ *
+ * Dominar 2 de 8 habilidades que a prova cobra não é 100% de prontidão — é
+ * 100% de um quarto da prova. Sem isso o aluno via um número alto e falso
+ * logo no começo, que é a pior coisa que um medidor de prontidão pode fazer.
+ *
+ * Quando não há escopo modelado (`requiredSkills` vazio) não há como falar em
+ * cobertura, e nada é penalizado — inventar um denominador seria pior.
+ */
+function coverageFactor(tested: SkillState[], requiredSkills: string[]): number {
+  if (requiredSkills.length === 0) return 1
+  const norm = (x: string) =>
+    x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim()
+  const covered = requiredSkills.filter((req) =>
+    tested.some((t) => {
+      const a = norm(t.skill)
+      const b = norm(req)
+      return a.includes(b) || b.includes(a)
+    }),
+  )
+  return covered.length / requiredSkills.length
+}
+
+/**
+ * Penalidade de CONSISTÊNCIA.
+ *
+ * Acertar 1 de 1 não é o mesmo que acertar 5 de 5. A caixa Leitner já sobe
+ * devagar, mas uma única tentativa certa num tópico ainda produzia um número
+ * otimista demais — aqui a confiança cresce com o volume de evidência.
+ */
+function consistencyFactor(tested: SkillState[]): number {
+  if (tested.length === 0) return 1
+  const attempts = tested.reduce((a, s) => a + s.attempts, 0)
+  const perSkill = attempts / tested.length
+  // 1 tentativa → 0,8; 2 → 0,9; 3+ → 1.
+  return Math.min(1, 0.7 + 0.1 * Math.min(3, perSkill))
+}
+
+export function summarize(
+  mastery: MasteryRow[],
+  requiredSkills: string[] = [],
+): KnowledgeSummary {
   const states = skillStates(mastery)
   const evidenceCount = states.reduce((a, s) => a + s.attempts, 0)
   const tested = states.filter((s) => s.state !== "UNTESTED")
@@ -98,11 +140,16 @@ export function summarize(mastery: MasteryRow[]): KnowledgeSummary {
     partial: states.filter((s) => s.state === "PARTIAL"),
     gaps: states.filter((s) => s.state === "GAP"),
     evidenceCount,
-    // Média da caixa normalizada. Sem evidência → null, nunca 0.
+    // Sem evidência → null, nunca 0. "Não sei" e "sei que está zerado" são
+    // coisas diferentes, e mostrar 0% pra quem nunca foi avaliado é mentira.
     readiness:
       tested.length === 0
         ? null
-        : Math.round(tested.reduce((a, s) => a + (s.box / 5) * 100, 0) / tested.length),
+        : Math.round(
+            (tested.reduce((a, s) => a + (s.box / 5) * 100, 0) / tested.length) *
+              coverageFactor(tested, requiredSkills) *
+              consistencyFactor(tested),
+          ),
   }
 }
 
