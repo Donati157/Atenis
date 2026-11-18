@@ -112,11 +112,18 @@ describe("login e cadastro", () => {
     expect(login).toMatch(/provider: "google"/)
   })
 
-  it("DOCUMENTA que o cadastro hoje é só Google", () => {
-    // Não é defeito a corrigir às cegas — é decisão de produto. Mas fica
-    // travado: se alguém adicionar signUp por e-mail, este teste avisa que a
-    // tela mudou de natureza e o fluxo precisa ser revalidado.
+  it("o cadastro aceita e-mail/senha E Google", () => {
+    // Este teste era o inverso: travava que o cadastro era SÓ Google, pra
+    // avisar se a tela mudasse de natureza. Ele disparou — e por um bom
+    // motivo. A auditoria mostrou que o provider Google está DESLIGADO no
+    // Supabase (`/auth/v1/settings` lista apenas `email`), então o único
+    // caminho de entrada do produto não funcionava: ninguém conseguia criar
+    // conta.
+    //
+    // Agora os dois caminhos existem, e é isso que fica travado: tirar o
+    // cadastro por e-mail deixaria o produto dependente outra vez de um
+    // provider que pode estar desligado.
     expect(signup).toMatch(/signInWithOAuth/)
-    expect(signup).not.toMatch(/supabase\.auth\.signUp\(/)
+    expect(signup).toMatch(/supabase\.auth\.signUp\(/)
   })
 })

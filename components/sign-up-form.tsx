@@ -1,6 +1,14 @@
 "use client"
 
 import { useState } from "react"
+import {
+  needsEmailConfirmation,
+  safeAuthErrorMessage,
+  validateEmail,
+  validateFullName,
+  validatePassword,
+  validatePasswordMatch,
+} from "@/lib/auth/signup-validation"
 import Link from "next/link"
 import { createClient } from "@/lib/supabase/client"
 import { Button } from "@/components/ui/button"
@@ -47,6 +55,13 @@ export function SignUpForm() {
   const [otherPhone, setOtherPhone] = useState<string>("")
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  // Cadastro por e-mail/senha. Existe porque o Google era o ÚNICO caminho de
+  // entrada — e o provider Google está desligado no Supabase, então nenhum
+  // aluno conseguia se cadastrar.
+  const [email, setEmail] = useState("")
+  const [password, setPassword] = useState("")
+  const [password2, setPassword2] = useState("")
+  const [emailSent, setEmailSent] = useState<string | null>(null)
 
   const pickSchool = (s: School) => {
     setSchool(s)
@@ -80,31 +95,41 @@ export function SignUpForm() {
 
   const totalAssignments = countAssignments(teachingAssignments)
 
-  const continueWithGoogle = async () => {
+  /**
+   * Valida os campos do passo atual e guarda o intent.
+   *
+   * Compartilhado pelos DOIS caminhos de cadastro (Google e e-mail/senha):
+   * duplicar isso seria garantir que um dos dois ficasse para trás na
+   * próxima mudança de regra.
+   *
+   * Devolve o intent, ou null se a validação falhou (o erro já foi exibido).
+   */
+  const prepareSignup = (): Record<string, unknown> | null => {
     setError(null)
 
     // Validações por caminho:
     if (school === "other") {
-      if (!otherFullName.trim()) {
-        setError("Diga seu nome completo.")
-        return
+      const nameErr = validateFullName(otherFullName)
+      if (nameErr) {
+        setError(nameErr)
+        return null
       }
       if (!otherPhone.trim() || otherPhone.replace(/\D/g, "").length < 8) {
         setError("Diga seu telefone (com DDD).")
-        return
+        return null
       }
     } else {
       if (role === "student" && !gradeLevel) {
         setError("Selecione sua série antes de continuar.")
-        return
+        return null
       }
       if (role === "professor" && totalAssignments === 0) {
         setError("Selecione pelo menos uma matéria em alguma série.")
-        return
+        return null
       }
       if (role === "leadership" && !leadershipTitle.trim()) {
         setError("Diga seu cargo de liderança (ex: Diretora, Coordenadora, Mentora).")
-        return
+        return null
       }
     }
 
@@ -141,6 +166,13 @@ export function SignUpForm() {
       // localStorage bloqueado — sem problema, /auth/complete cria profile padrão
     }
 
+    return intent
+  }
+
+  const continueWithGoogle = async () => {
+    const intent = prepareSignup()
+    if (!intent) return
+
     setLoading(true)
     const supabase = createClient()
     const { error: oauthError } = await supabase.auth.signInWithOAuth({
@@ -151,9 +183,98 @@ export function SignUpForm() {
       },
     })
     if (oauthError) {
-      setError(oauthError.message)
+      // Texto cru do provedor não vai pra tela — ver safeAuthErrorMessage.
+      setError(safeAuthErrorMessage(oauthError.message))
       setLoading(false)
     }
+  }
+
+  /**
+   * CADASTRO POR E-MAIL E SENHA.
+   *
+   * O `role` e a `grade_level` vão em `options.data`, que a trigger
+   * `handle_new_user` lê. A trigger só aceita 'student' ou 'professor' e
+   * descarta série fora da lista — então não há como pedir 'admin' aqui.
+   * O intent no localStorage continua existindo para `/auth/complete`
+   * aplicar o que a trigger não cobre (matérias do professor, cargo de
+   * liderança), via `apply_signup_intent`.
+   */
+  const signUpWithEmail = async () => {
+    const intent = prepareSignup()
+    if (!intent) return
+
+    const emailErr = validateEmail(email)
+    if (emailErr) return setError(emailErr)
+    const pwErr = validatePassword(password)
+    if (pwErr) return setError(pwErr)
+    const matchErr = validatePasswordMatch(password, password2)
+    if (matchErr) return setError(matchErr)
+
+    setLoading(true)
+    const supabase = createClient()
+    const fullName =
+      school === "other" ? otherFullName.trim() : (intent.full_name as string) ?? ""
+    const { data, error: signUpError } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth/complete`,
+        data: {
+          full_name: fullName,
+          role: intent.role as string,
+          grade_level: (intent.grade_level as string | null) ?? null,
+        },
+      },
+    })
+
+    if (signUpError) {
+      setError(safeAuthErrorMessage(signUpError.message))
+      setLoading(false)
+      return
+    }
+
+    // Com confirmação de e-mail ligada (o caso de produção), `session` vem
+    // null e a conta só vale depois do clique no link. Tratar isso como
+    // falha mandaria o aluno de volta ao formulário achando que não deu
+    // certo — quando a conta já existe.
+    if (needsEmailConfirmation(data.session)) {
+      setEmailSent(email.trim())
+      setLoading(false)
+      return
+    }
+    window.location.href = "/auth/complete"
+  }
+
+  // Conta criada e esperando confirmação. Tem de ser uma tela própria: o
+  // aluno precisa saber que a conta EXISTE e que falta um clique no e-mail,
+  // senão ele tenta cadastrar de novo e acha que está quebrado.
+  if (emailSent) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-2xl">Confirme seu e-mail</CardTitle>
+          <CardDescription>
+            Mandei um link para <strong>{emailSent}</strong>. Clique nele para
+            ativar sua conta e começar a estudar.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <p className="text-sm text-muted-foreground">
+            Não chegou em alguns minutos? Olhe a caixa de spam. O link vale por
+            algumas horas.
+          </p>
+          <Button type="button" variant="outline" onClick={() => setEmailSent(null)}>
+            Usar outro e-mail
+          </Button>
+          <p className="text-sm text-muted-foreground text-center">
+            Já confirmou?{" "}
+            <Link href="/auth/login" className="text-accent underline-offset-4 hover:underline">
+              Entrar
+            </Link>
+          </p>
+        </CardContent>
+      </Card>
+    )
   }
 
   if (step === "school") {
@@ -366,13 +487,13 @@ export function SignUpForm() {
             </CardTitle>
             <CardDescription>
               {school === "other" &&
-                "Preencha seu nome e telefone e entre com sua conta Google."}
+                "Preencha seus dados e escolha uma senha — ou entre com o Google."}
               {school === "concept" && role === "student" &&
-                "Diga sua série e entre com sua conta Google."}
+                "Diga sua série e escolha uma senha — ou entre com o Google."}
               {school === "concept" && role === "professor" &&
-                "Diga quais séries você leciona e entre com sua conta Google."}
+                "Diga quais séries você leciona e escolha uma senha — ou entre com o Google."}
               {school === "concept" && role === "leadership" &&
-                `Diga seu cargo e entre com sua conta Google ${LEADERSHIP_EMAIL_DOMAIN}.`}
+                `Diga seu cargo e use seu e-mail ${LEADERSHIP_EMAIL_DOMAIN}.`}
             </CardDescription>
           </div>
         </div>
@@ -477,17 +598,81 @@ export function SignUpForm() {
                 maxLength={80}
               />
               <p className="text-xs text-muted-foreground">
-                Aceito qualquer texto que descreva sua função na escola. Você
-                vai entrar com seu Google da Concept ({LEADERSHIP_EMAIL_DOMAIN}).
+                Aceito qualquer texto que descreva sua função na escola. Use
+                seu e-mail da Concept ({LEADERSHIP_EMAIL_DOMAIN}) — é ele que
+                autoriza o papel de liderança.
               </p>
             </div>
           )}
+
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="email">E-mail</Label>
+            <Input
+              id="email"
+              type="email"
+              autoComplete="email"
+              placeholder="voce@exemplo.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              disabled={loading}
+              maxLength={254}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="password">Senha</Label>
+              <Input
+                id="password"
+                type="password"
+                autoComplete="new-password"
+                placeholder="mínimo 8 caracteres"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={loading}
+                maxLength={72}
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="password2">Repita a senha</Label>
+              <Input
+                id="password2"
+                type="password"
+                autoComplete="new-password"
+                value={password2}
+                onChange={(e) => setPassword2(e.target.value)}
+                disabled={loading}
+                maxLength={72}
+              />
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Pelo menos 8 caracteres, com uma letra e um número.
+          </p>
 
           {error && (
             <p className="text-sm text-destructive" role="alert">
               {error}
             </p>
           )}
+
+          <Button
+            type="button"
+            onClick={signUpWithEmail}
+            disabled={loading}
+            className="w-full h-12"
+          >
+            {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : "Criar conta"}
+          </Button>
+
+          <div className="relative py-1">
+            <div className="absolute inset-0 flex items-center">
+              <span className="w-full border-t border-input" />
+            </div>
+            <div className="relative flex justify-center">
+              <span className="bg-card px-2 text-xs text-muted-foreground">ou</span>
+            </div>
+          </div>
 
           <button
             type="button"

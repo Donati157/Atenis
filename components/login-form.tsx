@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { safeLoginErrorMessage } from "@/lib/auth/signup-validation"
 import { useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { createClient } from "@/lib/supabase/client"
@@ -38,9 +39,11 @@ export function LoginForm() {
     const { error } = await supabase.auth.signInWithPassword({ email, password })
 
     if (error) {
-      setError(error.message === "Invalid login credentials"
-        ? "E-mail ou senha incorretos."
-        : error.message)
+      // Nunca texto cru do provedor: "Email not confirmed" em inglês no meio
+      // de um login em português, e credencial inválida × usuário
+      // inexistente têm de produzir a MESMA frase — senão o formulário vira
+      // um verificador de quem tem conta no Atenis.
+      setError(safeLoginErrorMessage(error.message))
       setLoading(false)
       return
     }
@@ -112,7 +115,7 @@ export function LoginForm() {
               },
             })
             if (oauthError) {
-              setError(oauthError.message)
+              setError(safeLoginErrorMessage(oauthError.message))
               setLoading(false)
             }
           }}

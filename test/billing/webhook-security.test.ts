@@ -104,9 +104,23 @@ describe("POST /api/billing/webhook — verificação criptográfica", () => {
   it("sem STRIPE_WEBHOOK_SECRET recusa tudo em vez de processar sem verificar", async () => {
     delete process.env.STRIPE_WEBHOOK_SECRET
     const res = await POST(req("{}", "qualquer"))
+    // O código do erro virou `webhook_not_configured` quando o webhook foi
+    // desacoplado de STRIPE_PRICE_ID (que ele nunca usou). O que importa não
+    // mudou: 503 e NENHUMA escrita.
     expect(res.status).toBe(503)
-    expect((await res.json()).error).toBe("webhook_secret_missing")
+    expect((await res.json()).error).toBe("webhook_not_configured")
     expect(upserts).toHaveLength(0)
+  })
+
+  it("funciona SEM STRIPE_PRICE_ID — webhook não depende do preço", async () => {
+    // Antes, faltando o preço a rota respondia 503 a todo evento antes de
+    // olhar a assinatura. Com o billing ligado, trocar o preço faria o
+    // Atenis parar de processar cancelamento e falha de pagamento em
+    // silêncio, enquanto o Stripe seguia cobrando.
+    delete process.env.STRIPE_PRICE_ID
+    const res = await POST(req("{}", undefined))
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe("missing_signature")
   })
 
   it("assinatura válida é processada", async () => {

@@ -51,6 +51,27 @@ export function missingBillingConfig(): string[] {
  * Config completa, ou null se faltar algo. O caller decide o que responder —
  * nunca lança, pra não virar 500.
  */
+/**
+ * Config MÍNIMA para RECEBER webhook.
+ *
+ * O webhook não cria checkout, então não precisa de `STRIPE_PRICE_ID` — e
+ * exigi-lo acoplava as duas coisas de um jeito perigoso: sem o preço, a rota
+ * respondia 503 a TODO evento, antes mesmo de verificar a assinatura. Com o
+ * billing ligado, remover ou trocar o preço faria o Atenis parar de
+ * processar cancelamentos e falhas de pagamento EM SILÊNCIO, enquanto o
+ * Stripe seguia cobrando. Estado de assinatura divergente é pior do que
+ * billing desligado.
+ *
+ * Verificar assinatura e aplicar o evento só depende da chave secreta e do
+ * segredo do webhook.
+ */
+export function getWebhookConfig(): { secretKey: string; webhookSecret: string } | null {
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim()
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim()
+  if (!secretKey || !webhookSecret) return null
+  return { secretKey, webhookSecret }
+}
+
 export function getBillingConfig(): BillingConfig | null {
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim()
   const priceId = process.env.STRIPE_PRICE_ID?.trim()
@@ -67,7 +88,7 @@ export function getBillingConfig(): BillingConfig | null {
 
 let cached: Stripe | null = null
 
-export function getStripe(config: BillingConfig): Stripe {
+export function getStripe(config: { secretKey: string }): Stripe {
   if (cached) return cached
   cached = new Stripe(config.secretKey, {
     // Sem apiVersion fixa: usa a da conta, evitando quebrar quando a
