@@ -45,12 +45,22 @@ import {
   saveMaterialAnalysis,
   type MaterialAnalysis,
 } from "@/lib/adaptive/material"
+import { evaluateAnswer, confidenceOf } from "@/lib/adaptive/answer-eval"
+import {
+  EMPTY_STATE,
+  evidenceTopic,
+  loadThreadState,
+  sanitizeLabel,
+  saveThreadState,
+  type ThreadState,
+} from "@/lib/adaptive/thread-state"
 import {
   diagnosticOpener,
   fallbackDiagnosticBody,
   generateDiagnostic,
   renderDiagnosticBody,
   repeatPendingQuestion,
+  verdictAcknowledgement,
 } from "@/lib/adaptive/diagnostic"
 import { createUIMessageStream, createUIMessageStreamResponse, type ModelMessage } from "ai"
 
@@ -474,8 +484,15 @@ export async function POST(req: Request) {
     )
 
   const needsAtenisContext = !isFast
-  const [profile, threadRow0, masteryRows, recentRes, dueRes, cachedMaterial] =
-    await Promise.all([
+  const [
+    profile,
+    threadRow0,
+    masteryRows,
+    recentRes,
+    dueRes,
+    cachedMaterial,
+    threadStateRow,
+  ] = await Promise.all([
     safeData<{ grade_level: string | null; full_name: string | null; role: string | null }>(
       supabase
         .from("profiles")
@@ -519,6 +536,15 @@ export async function POST(req: Request) {
           () => null,
         )
       : Promise.resolve(null),
+    // Estado pedagógico da thread (objetivo + questão pendente). Mora numa
+    // linha marcadora porque a coluna de objetivo não existe no banco de
+    // produção — ver lib/adaptive/thread-state.ts.
+    needsAtenisContext && threadId
+      ? Promise.resolve(loadThreadState(threadId)).then(
+          (v) => v,
+          () => ({ state: EMPTY_STATE, rowId: null }),
+        )
+      : Promise.resolve({ state: EMPTY_STATE, rowId: null }),
   ])
 
   mark("db_reads_parallel")
@@ -535,7 +561,12 @@ export async function POST(req: Request) {
   // DESCOBERTA — o tutor reiniciava e pedia de novo um trecho que já tinha.
   //
   // Agora a thread é a fonte de verdade e o objetivo nunca regride.
-  const storedObjective = threadRow0?.objective ?? null
+  // Prefere a coluna (quando a migration 033 for aplicada); cai na linha
+  // marcadora enquanto ela não existir. Sem um dos dois, o objetivo era
+  // rederivado a cada turno e o escopo era sequestrado pela última fala do
+  // aluno — medido no fluxo real contra o banco de produção.
+  const storedObjective =
+    threadRow0?.objective ?? threadStateRow.state.objective ?? null
 
   const objectiveResolution = resolveObjective({
     stored: storedObjective,
@@ -630,7 +661,7 @@ export async function POST(req: Request) {
     cachedMaterial?.skills ?? [],
   )
 
-  const decision = derivePhase({
+  const decision0 = derivePhase({
     objective: resolvedObjective,
     matchedMastery: resolvedObjective
       ? readinessForObjective(masteryRows, resolvedObjective).matchedTopics
@@ -642,6 +673,138 @@ export async function POST(req: Request) {
   })
 
   const responseLanguage = resolveResponseLanguage(userTexts)
+
+  // ───────────────────────────────────────────────────────────────────
+  // AVALIAÇÃO DA RESPOSTA — quebra o DEADLOCK do diagnóstico.
+  //
+  // Medido no fluxo real (conta de aluno independente, banco de produção):
+  // 5 turnos, 5 perguntas diagnósticas, nenhuma avaliação. O tutor nunca
+  // ensinava. A causa era um ciclo fechado: evidência só era escrita pela
+  // tool `record_mastery`, que só existe no `streamText`; a fase
+  // `diagnostic` retorna ANTES do `streamText`; e só se sai de `diagnostic`
+  // com evidência suficiente. Para ter evidência era preciso sair, e para
+  // sair era preciso ter evidência.
+  //
+  // Aqui o servidor avalia a resposta contra a questão que ELE guardou,
+  // grava a evidência e recalcula a fase. O avanço passa a ser consequência
+  // de evidência registrada — não de o modelo decidir avançar.
+  // ───────────────────────────────────────────────────────────────────
+  let decision = decision0
+  let masteryAfter = masteryRows
+  let pendingQuestion = threadStateRow.state.pending
+  let verdictForPrompt: string | null = null
+
+  const pending = threadStateRow.state.pending
+  if (
+    !isFast &&
+    decision0.phase === "diagnostic" &&
+    resolvedObjective &&
+    pending &&
+    pending.question.length > 0 &&
+    !awaitingAnswer &&
+    !studentConfused
+  ) {
+    const verdict = await evaluateAnswer({
+      model: openai("gpt-4o-mini"),
+      question: pending.question,
+      answer: lastUserText,
+      excerpts: materialAnalysis?.excerpts ?? [],
+    })
+    mark("answer_eval")
+
+    // `not_an_answer` NÃO vira evidência. Inventar uma tentativa aqui
+    // envenenaria o modelo do aluno — e foi por isso que "entendi" já
+    // chegou a subir a prontidão sem o aluno fazer nada.
+    if (verdict && verdict.kind === "answered") {
+      // Tópico nomeado DENTRO do objetivo e sanitizado — ver
+      // lib/adaptive/thread-state.ts. Sem isso a evidência era gravada e
+      // ficava órfã: não casava com o objetivo, não contava pra fase.
+      const topic = evidenceTopic(resolvedObjective, pending.skill)
+      const correct = verdict.verdict === "correct"
+      await recordEvidence({
+        userId,
+        subject: subject ?? "geral",
+        topic,
+        correct,
+        confidence: confidenceOf(verdict),
+        source: "chat",
+        // Idempotente por turno: replay do mesmo histórico não reconta.
+        evidenceKey: `chat:${threadId ?? "no-thread"}:${userTexts.length}:${topic}`,
+        threadId: threadId ?? null,
+        detail: `diagnostico:${verdict.verdict}${
+          verdict.errorType ? `:${verdict.errorType}` : ""
+        }`,
+      })
+      mark("record_evidence")
+
+      // Reflete a tentativa nas linhas já lidas, em vez de reler o banco:
+      // mesmo resultado, sem um round trip no caminho crítico.
+      const norm = (x: string) => x.toLowerCase().trim()
+      const idx = masteryRows.findIndex((m) => norm(m.topic) === norm(topic))
+      if (idx >= 0) {
+        const m = masteryRows[idx]
+        masteryAfter = [...masteryRows]
+        masteryAfter[idx] = {
+          ...m,
+          times_seen: m.times_seen + 1,
+          times_correct: m.times_correct + (correct ? 1 : 0),
+          box: correct ? Math.min(5, m.box + 1) : 1,
+        }
+      } else {
+        masteryAfter = [
+          ...masteryRows,
+          {
+            subject: subject ?? "geral",
+            topic,
+            box: correct ? 2 : 1,
+            times_seen: 1,
+            times_correct: correct ? 1 : 0,
+            last_seen: new Date().toISOString(),
+            next_review: new Date().toISOString(),
+          },
+        ]
+      }
+
+      pendingQuestion = null
+      verdictForPrompt = verdict.verdict
+
+      decision = derivePhase({
+        objective: resolvedObjective,
+        matchedMastery: readinessForObjective(masteryAfter, resolvedObjective).matchedTopics,
+        hasMaterial,
+        materialAnalyzed: hasMaterial ? materialAnalysis !== null : undefined,
+        studentConfused,
+        requiredSkills: materialAnalysis?.skills ?? [],
+      })
+    }
+  }
+
+  // O estado do aluno no prompt tem de refletir a evidência recém gravada,
+  // senão a fase de ensino recebe um retrato velho por um turno.
+  const knowledgeAfter =
+    masteryAfter === masteryRows
+      ? knowledge
+      : summarize(
+          resolvedObjective
+            ? readinessForObjective(masteryAfter, resolvedObjective).matchedTopics
+            : [],
+          cachedMaterial?.skills ?? [],
+        )
+
+  /**
+   * Grava objetivo + questão pendente. Awaited DENTRO do stream: promise
+   * solta morre quando o handler serverless retorna (já medido nesta
+   * sessão, com a análise do material).
+   */
+  const persistThreadState = async (nextPending: ThreadState["pending"]) => {
+    if (!threadId || isFast) return
+    await saveThreadState(
+      threadId,
+      userId,
+      { objective: resolvedObjective, pending: nextPending },
+      threadStateRow.rowId,
+    )
+  }
 
   // PROMPT COMPOSTO POR FASE.
   //
@@ -660,12 +823,27 @@ export async function POST(req: Request) {
     if (corrector && CORRECTOR_PROMPTS[corrector]) extras.push(CORRECTOR_PROMPTS[corrector])
   }
 
+  // VEREDITO DO SERVIDOR sobre a última resposta. Entra como fato, não como
+  // pedido: sem isto o tutor avançava de fase sem nunca reconhecer o que o
+  // aluno acabou de acertar ou errar — e o aluno não sabia como tinha ido.
+  if (verdictForPrompt) {
+    const comoFoi =
+      verdictForPrompt === "correct"
+        ? "ACERTOU"
+        : verdictForPrompt === "partial"
+          ? "ACERTOU EM PARTE"
+          : "ERROU"
+    extras.push(
+      `## RESPOSTA ANTERIOR DO ALUNO\nO servidor já avaliou: o aluno ${comoFoi}. Reconheça isso em uma frase curta antes de seguir, sem reapresentar a mesma pergunta.`,
+    )
+  }
+
   const systemPrompt = isFast
     ? VANILLA_SYSTEM
     : composeSystemPrompt({
         gradeContext: gradeContextPrompt(gradeLevel, fullName, userRole),
         decision,
-        knowledge,
+        knowledge: knowledgeAfter,
         hasMaterial,
         materialSummary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
         objective: resolvedObjective,
@@ -710,6 +888,9 @@ export async function POST(req: Request) {
             writer.write({ type: "text-start", id })
             writer.write({ type: "text-delta", id, delta: repeated })
             writer.write({ type: "text-end", id })
+            // A questão continua pendente — mantém o estado, senão a
+            // resposta do próximo turno não tem o que avaliar.
+            await persistThreadState(pendingQuestion)
           },
         })
         const r = createUIMessageStreamResponse({ stream })
@@ -732,7 +913,15 @@ export async function POST(req: Request) {
     // atrás, quando o objeto fecha. Sem isso o aluno encarava ~1,4 s de tela
     // parada, porque generateObject não transmite token a token. A garantia
     // estrutural não muda: o que o modelo devolve continua sendo só campos.
-    const opener = diagnosticOpener(responseLanguage)
+    // Se o aluno acabou de responder, a abertura é o RECONHECIMENTO do
+    // veredito — não "antes de explicar qualquer coisa" outra vez. Sem isto
+    // ele respondia e recebia só mais uma pergunta, sem saber como tinha ido.
+    const opener = verdictForPrompt
+      ? verdictAcknowledgement(
+          verdictForPrompt as "correct" | "partial" | "incorrect",
+          responseLanguage,
+        )
+      : diagnosticOpener(responseLanguage)
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
         const id = "diag-1"
@@ -747,6 +936,9 @@ export async function POST(req: Request) {
           skipSkills: knowledge.mastered.map((sk) => sk.skill),
           materialSummary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
           excerpts: materialAnalysis?.excerpts ?? [],
+          // Questão que acabou de ser avaliada: não repita. Medido — o aluno
+          // respondia, recebia o veredito e levava a MESMA pergunta de volta.
+          avoidQuestion: verdictForPrompt ? pending?.question ?? null : null,
           // Com o material modelado E com trechos literais em mãos, a questão
           // não precisa do PDF inteiro: reenviá-lo era o custo dominante de
           // latência. Mas sem trechos não há de onde ancorar — aí o PDF vai,
@@ -762,13 +954,30 @@ export async function POST(req: Request) {
         }
         // Mesmo falhando duas vezes, este turno NÃO vira texto livre: o
         // servidor monta a pergunta. Era por aí que a aula voltava.
-        const body =
-          diag.ok && diag.question
-            ? renderDiagnosticBody(diag.question, materialAnalysis?.excerpts ?? [])
-            : fallbackDiagnosticBody(resolvedObjective, responseLanguage)
+        // `question` perdeu o `min(10)` (que fazia a validação estourar e
+        // derrubava o turno inteiro no fallback). A checagem de vazio passa
+        // a ser aqui: schema permissivo, guarda explícita.
+        const usable =
+          diag.ok && diag.question && diag.question.question.trim().length >= 10
+        const body = usable
+          ? renderDiagnosticBody(diag.question!, materialAnalysis?.excerpts ?? [])
+          : fallbackDiagnosticBody(resolvedObjective, responseLanguage)
 
         writer.write({ type: "text-delta", id, delta: body })
         writer.write({ type: "text-end", id })
+
+        // GUARDA A QUESTÃO E A HABILIDADE QUE ELA MEDE.
+        //
+        // Sem isto a resposta do próximo turno não pode virar evidência da
+        // habilidade certa — e era aí que o diagnóstico travava em loop.
+        // O corpo guardado é o que o aluno viu, pra que a avaliação julgue
+        // a pergunta real e não uma reconstrução.
+        await persistThreadState({
+          question: body.slice(0, 400),
+          skill: sanitizeLabel(
+            usable && diag.question!.skill ? diag.question!.skill : resolvedObjective,
+          ),
+        })
 
         if (threadId && userId) {
           const full = `${opener}\n\n${body}`
@@ -839,6 +1048,25 @@ export async function POST(req: Request) {
         // contra 10/10 local, que é onde o processo continua vivo).
         if (analysis) {
           await saveMaterialAnalysis(threadId, userId, analysis)
+        }
+        // O OBJETIVO DA SESSÃO SAI DO MATERIAL, não da frase do aluno.
+        //
+        // No caso real o aluno escreveu "tenho prova disso semana que vem,
+        // me ajuda a estudar" — nenhum assunto nomeado. O objetivo virava a
+        // frase inteira, nenhum tópico de evidência casava com ela e o aluno
+        // ficava preso em perguntas. Quem sabe o assunto é o material.
+        if (threadId) {
+          await saveThreadState(
+            threadId,
+            userId,
+            {
+              objective: analysis?.topic
+                ? sanitizeLabel(analysis.topic, 100)
+                : resolvedObjective,
+              pending: pendingQuestion,
+            },
+            threadStateRow.rowId,
+          )
         }
 
         const body = analysis
@@ -950,6 +1178,10 @@ export async function POST(req: Request) {
       // processo pode ser congelado assim que a resposta fecha, então o
       // await tem que acontecer aqui — não antes, que era o custo em latência.
       await persistenceTask
+      // Objetivo fixo na thread. Sem isto, o turno seguinte rederiva o
+      // objetivo da última fala do aluno e o escopo é sequestrado — o
+      // colapso pedagógico medido no fluxo real.
+      await persistThreadState(pendingQuestion)
       // Persiste a resposta do assistente quando o stream termina (ou aborta
       // limpo). Se for abort/erro, response.messages ainda chega — salvamos
       // o que veio. Falhas aqui não devem quebrar a resposta pro usuário.

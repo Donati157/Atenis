@@ -173,20 +173,20 @@ export function derivePhase(args: {
   }
 
   // Material novo ainda não modelado: o escopo da prova sai DELE, não de um
-  // palpite sobre a disciplina.
+  // palpite sobre a disciplina, nem da frase do aluno.
   //
-  // MAS só quando o objetivo ainda está vago. Se o aluno JÁ especificou
-  // ("figuras de linguagem no livro"), o escopo está dado e segurar o
-  // diagnóstico esperando a modelagem criava uma corrida real: a análise roda
-  // em background, e o turno seguinte caía em texto livre se ela não tivesse
-  // salvo a tempo — onde o modelo às vezes dava a aula que o diagnóstico
-  // proíbe. Medido: 7/10. O diagnóstico funciona com ou sem modelo do
-  // material (sem ele, usa o PDF bruto).
-  if (
-    args.hasMaterial &&
-    args.materialAnalyzed === false &&
-    !isObjectiveSpecific(objective)
-  ) {
+  // Antes havia aqui a condição `!isObjectiveSpecific(objective)`, pra não
+  // segurar o diagnóstico enquanto a análise rodava em BACKGROUND. Ela virou
+  // dano: `isObjectiveSpecific` conta palavras de conteúdo, então um PEDIDO
+  // ("tenho prova disso semana que vem, me ajuda a estudar") passava por
+  // específico. O objetivo virava a frase inteira, nenhum tópico casava com
+  // ela, a evidência nunca contava e o aluno ficava preso num loop de
+  // perguntas — medido no fluxo real, 5 turnos sem uma única aula.
+  //
+  // A corrida que a condição evitava não existe mais: a modelagem do escopo
+  // passou a ser SÍNCRONA (ver app/api/chat/route.ts). Com material na mão,
+  // modelar primeiro é sempre certo — é o material que diz qual é o assunto.
+  if (args.hasMaterial && args.materialAnalyzed === false) {
     return {
       phase: "material_analysis",
       rationale: "Material anexado ainda não modelado.",

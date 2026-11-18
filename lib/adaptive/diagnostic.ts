@@ -37,8 +37,8 @@ export const diagnosticQuestionSchema = z.object({
    */
   question: z
     .string()
-    .min(10)
     .max(400)
+    .default("")
     .describe(
       "UMA pergunta avaliativa, no idioma do aluno. Não defina nem explique nenhum conceito dentro dela. Não dê alternativas que entreguem a resposta.",
     ),
@@ -50,10 +50,16 @@ export const diagnosticQuestionSchema = z.object({
    * estruturalmente impossível apresentar paráfrase como citação, que era o
    * que acontecia quando este campo era texto livre.
    */
+  // `nullable` além de `optional`: o modelo manda `anchorIndex: null` quando
+  // nenhum trecho serve, e `null` NÃO satisfaz `optional()` — a validação
+  // estourava, as duas tentativas falhavam e o turno caía no fallback
+  // genérico. Medido no servidor: "No object generated: response did not
+  // match schema" nas duas tentativas.
   anchorIndex: z
     .number()
     .int()
     .min(0)
+    .nullable()
     .optional()
     .describe(
       "Índice (0-based) do trecho da lista TRECHOS DISPONÍVEIS em que a pergunta se ancora. Omita se nenhum servir. Não escreva texto aqui.",
@@ -61,8 +67,8 @@ export const diagnosticQuestionSchema = z.object({
   /** Habilidade avaliada — vira chave de evidência. Interno. */
   skill: z
     .string()
-    .min(2)
     .max(80)
+    .default("")
     .describe(
       "Nome curto da habilidade avaliada, em minúsculas, ex: 'identificar metáfora'. Uso interno, não aparece pro aluno.",
     ),
@@ -216,6 +222,12 @@ export interface GenerateDiagnosticArgs {
   materialSummary?: string | null
   /** Trechos literais do material. O modelo escolhe um pelo índice. */
   excerpts?: string[]
+  /**
+   * Questão que acabou de ser avaliada. Medido: sem isto o turno seguinte
+   * reapresentava a MESMA pergunta, com o mesmo trecho — o aluno respondia,
+   * recebia o veredito e era perguntado de novo a mesma coisa.
+   */
+  avoidQuestion?: string | null
   /** Mensagens do aluno, pro modelo ter contexto (inclui o PDF). */
   messages: Parameters<typeof generateObject>[0] extends { messages?: infer M }
     ? M
@@ -246,20 +258,25 @@ export async function generateDiagnostic(
           .map((e, i) => `[${i}] ${e}`)
           .join("\n")}`
       : "\n\nNão há trechos disponíveis: omita anchorIndex e faça uma pergunta conceitual."
+  const avoid = args.avoidQuestion
+    ? `\n\nJÁ PERGUNTADO neste objetivo (NÃO repita, e escolha outro trecho):\n"${args.avoidQuestion.slice(0, 300)}"`
+    : ""
   const material = args.materialSummary
     ? `\n\nO aluno anexou material. Modelo do que ele cobre:\n${args.materialSummary}${excerptList}`
     : "\n\nNão há modelo do material utilizável: faça uma pergunta conceitual do objetivo e omita anchorIndex."
 
-  const attempt = async (strict: boolean) => {
-    const extra = strict
-      ? "\n\nATENÇÃO: a tentativa anterior falhou a validação. Responda APENAS com os campos pedidos, curtos, e sem citação se não tiver certeza."
-      : ""
+  const attempt = async (strict: boolean, leaked = false) => {
+    const extra = leaked
+      ? "\n\nATENÇÃO: a tentativa anterior DEFINIU o conceito dentro da pergunta. A pergunta não pode dizer o que o conceito é, nem em aposto. Pergunte apenas.\n\n"
+      : strict
+        ? "\n\nATENÇÃO: a tentativa anterior falhou a validação. Responda APENAS com os campos pedidos, curtos, e sem citação se não tiver certeza.\n\n"
+        : ""
     const { object } = await generateObject({
       model: args.model,
       schema: diagnosticQuestionSchema,
       system: `${extra}Você monta UMA questão diagnóstica para medir o que um aluno do ${args.gradeLabel} já sabe.
 
-Objetivo da sessão: ${args.objective}.${skip}${material}
+Objetivo da sessão: ${args.objective}.${skip}${material}${avoid}
 
 A pergunta serve para MEDIR, não para ensinar. Ela não pode conter definição,
 explicação nem a própria resposta — se contiver, a medição não vale nada.
@@ -272,13 +289,28 @@ Escreva o campo \`question\` no idioma do aluno (${args.language ?? "português"
   }
 
   try {
-    return { ok: true, question: await attempt(false) }
+    const q = await attempt(false)
+    // PORTÃO: definição dentro da pergunta não vai pro aluno. Gera de novo
+    // dizendo exatamente o que vazou; se insistir, o chamador usa o
+    // fallback do servidor. Não é um pedido ao modelo — é uma barreira.
+    if (containsDefinition(q.question)) {
+      const retry = await attempt(false, true)
+      if (containsDefinition(retry.question)) {
+        return { ok: false, question: null, error: "definition_in_question" }
+      }
+      return { ok: true, question: retry }
+    }
+    return { ok: true, question: q }
   } catch (first) {
     // Uma segunda tentativa resolve a maior parte das falhas de validação de
     // schema. Se também falhar, quem decide é o fallback do servidor — nunca
     // texto livre do modelo.
     try {
-      return { ok: true, question: await attempt(true) }
+      const q2 = await attempt(true)
+      if (containsDefinition(q2.question)) {
+        return { ok: false, question: null, error: "definition_in_question" }
+      }
+      return { ok: true, question: q2 }
     } catch (second) {
       return {
         ok: false,
@@ -289,4 +321,74 @@ Escreva o campo \`question\` no idioma do aluno (${args.language ?? "português"
       }
     }
   }
+}
+
+/**
+ * RECONHECIMENTO DO VEREDITO, escrito pelo SERVIDOR.
+ *
+ * Por que existe: no fluxo real o aluno respondia e recebia OUTRA pergunta,
+ * sem uma palavra sobre a resposta que acabou de dar. Do lado dele, era um
+ * interrogatório — e a sensação de loop vinha daí, não só do deadlock.
+ *
+ * É uma frase fixa escolhida por enum, não texto do modelo: reconhecer como
+ * foi não pode virar a aula que esta fase existe pra impedir. Nenhuma das
+ * variantes revela a resposta correta.
+ */
+const ACK: Record<string, Record<"correct" | "partial" | "incorrect", string>> = {
+  pt: {
+    correct: "Isso. Vamos para a próxima.",
+    partial: "Você está no caminho, mas falta a justificativa. Guardo isso e sigo.",
+    incorrect: "Não é por aí — e errar aqui é informação útil pra mim. Próxima:",
+  },
+  en: {
+    correct: "That's right. On to the next one.",
+    partial: "You're on track, but the justification is missing. Noted — moving on.",
+    incorrect: "Not quite — and getting it wrong here is useful information. Next:",
+  },
+  es: {
+    correct: "Correcto. Vamos a la siguiente.",
+    partial: "Vas por buen camino, pero falta la justificación. Lo anoto y sigo.",
+    incorrect: "No es por ahí — y equivocarte aquí me da información útil. Siguiente:",
+  },
+}
+
+export function verdictAcknowledgement(
+  verdict: "correct" | "partial" | "incorrect",
+  language: string | null,
+): string {
+  const lang = language && ACK[language] ? language : "pt"
+  return ACK[lang][verdict]
+}
+
+/**
+ * GUARDA CONTRA DEFINIÇÃO DENTRO DA PRÓPRIA PERGUNTA.
+ *
+ * O schema fecha a porta óbvia: não existe campo `explanation`. Mas sobrou
+ * uma fresta — a pergunta é texto livre, e o modelo escrevia a definição
+ * DENTRO dela: "Como a hipérbole, que é um exagero intencional, pode
+ * afetar a interpretação?". Medido no caso real: acontecia em parte das
+ * execuções, e entrega de graça o que a questão deveria medir.
+ *
+ * Esta guarda roda no SERVIDOR, sobre o texto gerado, e é um PORTÃO — não
+ * uma medição. Quem for pego não vai pro aluno: gera de novo, e se insistir,
+ * cai na pergunta de fallback. Não depende de o modelo obedecer.
+ *
+ * Mira só em construções que AFIRMAM o que algo é (aposto explicativo,
+ * "significa", "consiste em", "Definição:"). Uma pergunta legítima como
+ * "como a personificação é utilizada neste trecho?" passa, porque depois do
+ * verbo vem particípio, não a definição.
+ */
+const DEFINITION_PATTERNS: RegExp[] = [
+  /\*\*\s*defini[çc][ãa]o/i,
+  /,\s*(?:que|o\s+que)\s+(?:é|significa|quer\s+dizer)\s+(?:um|uma|o|a|os|as|quando)\b/i,
+  /\b(?:significa|consiste\s+em|quer\s+dizer)\s+(?:um|uma|o|a|quando|atribuir|dizer|comparar|exagerar|substituir)\b/i,
+  // Sem `\b` antes de `é`: em JS `\b` é ASCII, então não existe fronteira de
+  // palavra entre um espaço e `é` — a alternativa com \b nunca casava.
+  /(?:^|[\s(])é\s+(?:a|o)\s+(?:atribui[çc][ãa]o|substitui[çc][ãa]o|compara[çc][ãa]o|exagero|invers[ãa]o|figura)/i,
+  /\bou\s+seja,\s/i,
+  /\bisto\s+é,\s/i,
+]
+
+export function containsDefinition(question: string): boolean {
+  return DEFINITION_PATTERNS.some((re) => re.test(question))
 }

@@ -29,6 +29,15 @@ import { getServiceClient } from "@/lib/supabase/service"
 const MARKER = "atenis:material-analysis:v1"
 
 export const materialAnalysisSchema = z.object({
+  /**
+   * RÓTULO CURTO do assunto do material. Vira o OBJETIVO da sessão.
+   *
+   * Existe porque o objetivo era derivado da frase do aluno, e no caso real
+   * ("Tenho prova disso semana que vem, me ajuda a estudar") a frase não
+   * nomeia assunto nenhum — o objetivo virava a própria frase, nada casava
+   * com ela e a evidência nunca contava. Quem sabe o assunto é o material.
+   */
+  topic: z.string().max(80).default(""),
   /** O que a prova cobre, em 1–2 frases. */
   summary: z.string().max(800).default(""),
   /** CONTEÚDOS: os assuntos. */
@@ -206,6 +215,8 @@ export async function analyzeMaterial(
       system: `Você analisa o material de estudo anexado por um aluno do ${args.gradeLabel} para modelar o ESCOPO da prova dele.${
         args.objective ? `\n\nObjetivo declarado: ${args.objective}.` : ""
       }
+
+Em "topic", escreva o assunto do material como um RÓTULO CURTO de 2 a 5 palavras, em minúsculas, sem verbo e sem pedido — ex: "figuras de linguagem", "função quadrática", "revolução industrial". É o nome do assunto, não uma frase.
 
 Separe CONTEÚDO de HABILIDADE:
 - conteúdo = o assunto ("conservação de massa")
