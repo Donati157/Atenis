@@ -27,6 +27,7 @@
 // Quando a 033 for aplicada, a coluna passa a ser a fonte preferida e isto
 // continua funcionando como fallback — não há conflito.
 
+import { createHash } from "node:crypto"
 import { z } from "zod"
 import { getServiceClient } from "@/lib/supabase/service"
 
@@ -88,6 +89,32 @@ interface Row {
   parts: Array<Record<string, unknown>> | null
 }
 
+/**
+ * ID DETERMINÍSTICO da linha de estado.
+ *
+ * Por que: `load` seguido de `save` é leitura-depois-escrita. Duas
+ * requisições concorrentes na mesma thread (duas abas, duplo clique, retry
+ * do cliente) liam `rowId = null` as duas e as duas INSERIAM — medido: 2
+ * linhas de estado para a mesma thread. A partir daí o estado lido depende
+ * de qual linha vier primeiro na ordenação, que é o pior tipo de bug: não
+ * quebra, só mente de vez em quando.
+ *
+ * Derivando o id de (marcador, thread, usuário), a segunda escrita colide na
+ * chave primária e vira UPDATE da mesma linha. Sem migration, sem índice
+ * novo, sem lock.
+ */
+export function stateRowId(threadId: string, userId: string): string {
+  const h = createHash("sha256").update(`${MARKER}|${threadId}|${userId}`).digest("hex")
+  // Formata como UUID. A versão/variante não precisam ser semanticamente
+  // corretas — só precisam ser um UUID válido e estável.
+  return [
+    h.slice(0, 8), h.slice(8, 12),
+    `5${h.slice(13, 16)}`,
+    ((parseInt(h.slice(16, 17), 16) & 0x3) | 0x8).toString(16) + h.slice(17, 20),
+    h.slice(20, 32),
+  ].join("-")
+}
+
 function extract(row: Row): ThreadState | null {
   const parts = row.parts
   if (!Array.isArray(parts)) return null
@@ -110,6 +137,7 @@ function extract(row: Row): ThreadState | null {
 /** Lê o estado e o id da linha que o guarda (pra atualizar no lugar). */
 export async function loadThreadState(
   threadId: string,
+  userId: string,
 ): Promise<{ state: ThreadState; rowId: string | null }> {
   try {
     const sb = getServiceClient()
@@ -118,6 +146,11 @@ export async function loadThreadState(
       .from("chat_messages")
       .select("id, parts")
       .eq("thread_id", threadId)
+      // ESCOPO POR USUÁRIO — este cliente é service role, RLS não se aplica,
+      // e `threadId` vem do BODY da request. Sem este filtro, o aluno A
+      // mandava o threadId do aluno B e LIA o estado de B: objetivo e
+      // pergunta pendente. Medido com duas contas reais — vazou.
+      .eq("user_id", userId)
       .eq("role", "system")
       .order("created_at", { ascending: false })
       .limit(8)
@@ -146,15 +179,44 @@ export async function saveThreadState(
     const sb = getServiceClient()
     if (!sb) return false
     const parts = [{ type: "text", text: `${MARKER}:${JSON.stringify(state)}` }]
-    if (rowId) {
-      const { error } = await sb.from("chat_messages").update({ parts }).eq("id", rowId)
-      return !error
-    }
+    // `upsert` com id determinístico em vez de insert: idempotente sob
+    // concorrência. O `rowId` lido continua sendo respeitado quando existe
+    // (linhas gravadas antes desta mudança não têm o id determinístico).
+    const id = rowId ?? stateRowId(threadId, userId)
     const { error } = await sb
       .from("chat_messages")
-      .insert({ thread_id: threadId, user_id: userId, role: "system", parts })
+      .upsert(
+        { id, thread_id: threadId, user_id: userId, role: "system", parts },
+        { onConflict: "id" },
+      )
     return !error
   } catch {
     return false
+  }
+}
+
+/**
+ * DONO da thread, consultado com service client.
+ *
+ * `null` = a thread não existe ainda (primeiro turno), que é legítimo.
+ * Um id diferente do solicitante = tentativa de escrever na thread de
+ * outro aluno.
+ *
+ * Precisa de service client justamente porque, sob RLS, o cliente do usuário
+ * não distingue "thread de outro" de "thread nova": os dois devolvem null.
+ * Só esta leitura usa privilégio; quem decide é o chamador.
+ */
+export async function threadOwner(threadId: string): Promise<string | null> {
+  try {
+    const sb = getServiceClient()
+    if (!sb) return null
+    const { data } = await sb
+      .from("chat_threads")
+      .select("user_id")
+      .eq("id", threadId)
+      .maybeSingle()
+    return (data as { user_id: string } | null)?.user_id ?? null
+  } catch {
+    return null
   }
 }

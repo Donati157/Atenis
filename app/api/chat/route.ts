@@ -52,6 +52,7 @@ import {
   loadThreadState,
   sanitizeLabel,
   saveThreadState,
+  threadOwner,
   type ThreadState,
 } from "@/lib/adaptive/thread-state"
 import {
@@ -492,6 +493,7 @@ export async function POST(req: Request) {
     dueRes,
     cachedMaterial,
     threadStateRow,
+    ownerId,
   ] = await Promise.all([
     safeData<{ grade_level: string | null; full_name: string | null; role: string | null }>(
       supabase
@@ -531,7 +533,7 @@ export async function POST(req: Request) {
     // Cache do modelo do material. Ficava numa chamada sequencial depois do
     // bloco — ~350 ms de RTT no caminho crítico de todo turno.
     needsAtenisContext && threadId
-      ? Promise.resolve(loadMaterialAnalysis(threadId)).then(
+      ? Promise.resolve(loadMaterialAnalysis(threadId, userId)).then(
           (v) => v,
           () => null,
         )
@@ -540,14 +542,37 @@ export async function POST(req: Request) {
     // linha marcadora porque a coluna de objetivo não existe no banco de
     // produção — ver lib/adaptive/thread-state.ts.
     needsAtenisContext && threadId
-      ? Promise.resolve(loadThreadState(threadId)).then(
+      ? Promise.resolve(loadThreadState(threadId, userId)).then(
           (v) => v,
           () => ({ state: EMPTY_STATE, rowId: null }),
         )
       : Promise.resolve({ state: EMPTY_STATE, rowId: null }),
+    // POSSE DA THREAD.
+    //
+    // `threadId` vem do BODY, e vários caminhos abaixo escrevem com service
+    // client (RLS não se aplica). A leitura com cliente de usuário não serve
+    // pra decidir: sob RLS, "thread de outro" e "thread nova" devolvem o
+    // mesmo null. Então o dono é consultado explicitamente — aqui dentro do
+    // Promise.all, em paralelo, sem custo de latência.
+    threadId
+      ? Promise.resolve(threadOwner(threadId)).then(
+          (v) => v,
+          () => null,
+        )
+      : Promise.resolve(null),
   ])
 
   mark("db_reads_parallel")
+
+  // Thread de OUTRO usuário: recusa. Silenciosamente ignorar o threadId
+  // esconderia um cliente defeituoso; e seguir adiante deixava o aluno A
+  // escrever na thread do aluno B. Medido com duas contas reais.
+  if (threadId && ownerId && ownerId !== userId) {
+    return new Response(JSON.stringify({ error: "forbidden_thread" }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    })
+  }
 
   const gradeLevel = profile?.grade_level ?? null
   const fullName = profile?.full_name ?? null

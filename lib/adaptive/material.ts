@@ -20,6 +20,7 @@
 // aceita esse role e `parts` é jsonb livre. Escrita pelo service client, pra
 // que o cliente não possa forjar uma análise e envenenar o próprio tutor.
 
+import { createHash } from "node:crypto"
 import { generateObject } from "ai"
 import { z } from "zod"
 import type { LanguageModel, ModelMessage } from "ai"
@@ -27,6 +28,17 @@ import { getServiceClient } from "@/lib/supabase/service"
 
 /** Marcador que identifica a linha de cache dentro da thread. */
 const MARKER = "atenis:material-analysis:v1"
+
+/** Id estável da linha de cache, para que a escrita seja idempotente. */
+function analysisRowId(threadId: string, userId: string): string {
+  const h = createHash("sha256").update(`${MARKER}|${threadId}|${userId}`).digest("hex")
+  return [
+    h.slice(0, 8), h.slice(8, 12),
+    `5${h.slice(13, 16)}`,
+    ((parseInt(h.slice(16, 17), 16) & 0x3) | 0x8).toString(16) + h.slice(17, 20),
+    h.slice(20, 32),
+  ].join("-")
+}
 
 export const materialAnalysisSchema = z.object({
   /**
@@ -146,6 +158,7 @@ export function materialSummaryPrompt(a: MaterialAnalysis): string {
 
 export async function loadMaterialAnalysis(
   threadId: string,
+  userId: string,
 ): Promise<MaterialAnalysis | null> {
   try {
     const sb = getServiceClient()
@@ -154,6 +167,11 @@ export async function loadMaterialAnalysis(
       .from("chat_messages")
       .select("parts")
       .eq("thread_id", threadId)
+      // ESCOPO POR USUÁRIO — service role ignora RLS e `threadId` vem do
+      // BODY. Sem este filtro, o aluno A mandava o threadId do aluno B e
+      // recebia o modelo do material de B: resumo, habilidades e TRECHOS
+      // LITERAIS do PDF que B anexou.
+      .eq("user_id", userId)
       .eq("role", "system")
       .order("created_at", { ascending: false })
       .limit(5)
@@ -182,12 +200,19 @@ export async function saveMaterialAnalysis(
   try {
     const sb = getServiceClient()
     if (!sb) return false
-    const { error } = await sb.from("chat_messages").insert({
-      thread_id: threadId,
-      user_id: userId,
-      role: "system",
-      parts: [{ type: "text", text: `${MARKER}:${JSON.stringify(analysis)}` }],
-    })
+    const { error } = await sb.from("chat_messages").upsert(
+      {
+        // Id determinístico: duas requisições concorrentes na mesma thread
+        // gravavam duas linhas de análise. Agora a segunda atualiza a
+        // primeira. Ver lib/adaptive/thread-state.ts.
+        id: analysisRowId(threadId, userId),
+        thread_id: threadId,
+        user_id: userId,
+        role: "system",
+        parts: [{ type: "text", text: `${MARKER}:${JSON.stringify(analysis)}` }],
+      },
+      { onConflict: "id" },
+    )
     return !error
   } catch {
     return false
