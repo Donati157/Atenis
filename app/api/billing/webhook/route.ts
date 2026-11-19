@@ -104,6 +104,27 @@ export async function POST(req: Request) {
   return NextResponse.json({ received: true })
 }
 
+/**
+ * Grava a assinatura e EXPLODE se a gravação falhar.
+ *
+ * `upsertSubscription` devolve `{ ok: false }` em vez de lançar, e o webhook
+ * ignorava esse retorno. Com isso, uma falha transitória de banco numa
+ * `customer.subscription.deleted` (por exemplo) era engolida: a rota
+ * respondia 200, o Stripe marcava o evento como entregue e nunca reenviava —
+ * e o aluno continuava com acesso de uma assinatura cancelada, para sempre.
+ *
+ * Falha de escrita tem de virar 500: é o único jeito de pedir reenvio. Com a
+ * marca de idempotência desfeita no catch, o reenvio de fato reprocessa.
+ */
+async function mustUpsert(
+  record: Parameters<typeof upsertSubscription>[0],
+): Promise<void> {
+  const r = await upsertSubscription(record)
+  if (!r.ok) {
+    throw new Error(`upsert_subscription_failed: ${r.error ?? "desconhecido"}`)
+  }
+}
+
 async function handleEvent(event: Stripe.Event): Promise<void> {
   switch (event.type) {
     case "checkout.session.completed": {
@@ -115,7 +136,7 @@ async function handleEvent(event: Stripe.Event): Promise<void> {
       const customerId = asId(session.customer)
       const subscriptionId = asId(session.subscription)
       if (!userId || !customerId) return
-      await upsertSubscription({
+      await mustUpsert({
         user_id: userId,
         provider_customer_id: customerId,
         provider_subscription_id: subscriptionId,
@@ -145,7 +166,7 @@ async function handleEvent(event: Stripe.Event): Promise<void> {
         (sub as unknown as { current_period_end?: number }).current_period_end ??
         null
 
-      await upsertSubscription({
+      await mustUpsert({
         user_id: userId,
         provider_customer_id: customerId,
         provider_subscription_id: sub.id,
@@ -169,7 +190,7 @@ async function handleEvent(event: Stripe.Event): Promise<void> {
       if (!customerId) return
       const userId = await findUserByCustomerId(customerId)
       if (!userId) return
-      await upsertSubscription({ user_id: userId, status: "past_due" })
+      await mustUpsert({ user_id: userId, status: "past_due" })
       return
     }
 
