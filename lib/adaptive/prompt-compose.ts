@@ -103,6 +103,11 @@ export interface ComposeArgs {
   extras?: string[]
   /** Diretiva de idioma — sempre a última. */
   languageDirective?: string | null
+  /**
+   * Substitui a instrução da fase (ex.: correção de texto pedida no chat,
+   * que não é uma fase do laço de estudo).
+   */
+  phaseInstructionOverride?: string | null
 }
 
 function objectiveScope(objective: string): string {
@@ -137,7 +142,8 @@ export function composeSystemPrompt(args: ComposeArgs): string {
   for (const e of args.extras ?? []) if (e) parts.push(e)
 
   parts.push(
-    phaseInstructionPrompt(args.decision, { awaitingAnswer: args.awaitingAnswer }),
+    args.phaseInstructionOverride ??
+      phaseInstructionPrompt(args.decision, { awaitingAnswer: args.awaitingAnswer }),
   )
 
   if (args.languageDirective) parts.push(args.languageDirective)

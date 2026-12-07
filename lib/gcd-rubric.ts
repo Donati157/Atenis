@@ -222,3 +222,19 @@ export function getLevelBgColor(level: CriteriaLevel["level"]): string {
       return "bg-red-500/20 border-red-500/30"
   }
 }
+
+/**
+ * A soma é do SERVIDOR (mesma lição da correção ENEM, onde o modelo errou a
+ * soma). Cada critério fica entre 0 e o peso da rubrica; overallScore é a
+ * soma real.
+ */
+export function normalizeGcdAnalysis<T extends { criteria: Array<{ id: string; score: number }> }>(
+  a: T,
+): T & { overallScore: number } {
+  const criteria = a.criteria.map((c) => {
+    const max = rubricCriteria.find((r) => r.id === c.id)?.weight
+    const s = Number.isFinite(c.score) ? c.score : 0
+    return { ...c, score: Math.max(0, max === undefined ? s : Math.min(max, s)) }
+  })
+  return { ...a, criteria, overallScore: criteria.reduce((sum, c) => sum + c.score, 0) }
+}

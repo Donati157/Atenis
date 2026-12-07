@@ -47,6 +47,17 @@ describe("série é opcional para o aluno, do cadastro à entrada", () => {
     expect(complete).not.toMatch(/setFormError\("Selecione sua série\."\)/)
   })
 
+  it("/dashboard NÃO devolve o aluno sem série para /auth/complete (loop)", () => {
+    // Medido no navegador em dez/2026: /auth/complete dizia "Tudo pronto!" e
+    // mandava para /dashboard; /dashboard mandava de volta. 88 requisições em
+    // loop, aluno preso. As duas pontas precisam da MESMA regra.
+    const dash = read("app/dashboard/page.tsx")
+    expect(dash).not.toMatch(/role === "student" && !profile\.grade_level/)
+    expect(dash).not.toMatch(/studentMissingGrade/)
+    // professor continua precisando das séries que leciona
+    expect(dash).toMatch(/teacherMissingGrades/)
+  })
+
   it("professor e liderança CONTINUAM com seus requisitos", () => {
     expect(complete).toMatch(/formRole === "professor" && totalAssignments === 0/)
     expect(complete).toMatch(/formRole === "leadership" && !leadershipTitle\.trim\(\)/)

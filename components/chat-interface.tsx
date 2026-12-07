@@ -251,6 +251,13 @@ interface ChatInterfaceProps {
   seedPrompt?: string | null
   mode: "fast" | "atenis"
   onThreadCreated?: (id: string) => void
+  /**
+   * Chamado quando uma resposta TERMINA. A lista de conversas da sidebar se
+   * atualiza aqui: no envio, o servidor ainda não criou a conversa (corrida
+   * medida no navegador, dez/2026 — a conversa nova não aparecia), e o
+   * objetivo associado só existe depois do primeiro turno.
+   */
+  onTurnFinished?: () => void
   userName?: string
   userEmail?: string | null
   userRole?: string | null
@@ -266,6 +273,7 @@ export function ChatInterface({
   seedPrompt,
   mode,
   onThreadCreated,
+  onTurnFinished,
   userName,
   userEmail,
   userRole,
@@ -341,6 +349,13 @@ export function ChatInterface({
   })
 
   const isLoading = status === "streaming" || status === "submitted"
+
+  // Fim de turno: "streaming"/"submitted" → "ready".
+  const wasLoadingRef = useRef(false)
+  useEffect(() => {
+    if (wasLoadingRef.current && status === "ready") onTurnFinished?.()
+    wasLoadingRef.current = status === "streaming" || status === "submitted"
+  }, [status, onTurnFinished])
 
   // Persistência simples: salva mensagens no localStorage por chatKey.
   // Refresh recupera a conversa atual; "Nova conversa" (chatKey++) começa
@@ -650,6 +665,10 @@ export function ChatInterface({
               userName={userName}
               userEmail={userEmail}
               userRole={userRole}
+              onPick={(text) => {
+                setInput(text)
+                textareaRef.current?.focus()
+              }}
             />
           )}
 

@@ -26,16 +26,20 @@ export default async function DashboardPage() {
     redirect("/auth/complete")
   }
 
-  // Enforcement: aluno precisa ter série, professor precisa ter pelo menos
-  // uma série que leciona. Sem isso, manda completar antes de entrar.
-  // Admin não tem essa exigência.
+  // Enforcement: professor precisa ter pelo menos uma série que leciona.
+  //
+  // O ALUNO sem série entra. A série é opcional no cadastro aberto e o tutor
+  // calibra sem ela (pergunta uma vez e segue). Exigi-la aqui fazia loop
+  // infinito: /auth/complete considera o aluno completo e manda pra cá, e
+  // esta página mandava de volta — medido em dez/2026, a tela ficava presa
+  // em "Levando você para o app…". A regra precisa ser a MESMA nas duas
+  // pontas (ver components/complete-signup-client.tsx).
   const role = profile.role
-  const studentMissingGrade = role === "student" && !profile.grade_level
   const teacherMissingGrades =
     role === "professor" &&
     (!Array.isArray(profile.teaching_grades) ||
       profile.teaching_grades.length === 0)
-  if (studentMissingGrade || teacherMissingGrades) {
+  if (teacherMissingGrades) {
     redirect("/auth/complete")
   }
 

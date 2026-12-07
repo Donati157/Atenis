@@ -129,6 +129,14 @@ function consistencyFactor(tested: SkillState[]): number {
 export function summarize(
   mastery: MasteryRow[],
   requiredSkills: string[] = [],
+  /**
+   * Multiplicador por TÓPICO (0–1) aplicado à contribuição de cada
+   * habilidade. Vem do motor de turno: domínio demonstrado só em
+   * reconhecimento vale menos que em questão no estilo da prova, e
+   * habilidade com erro recorrente fica limitada. Ver
+   * `readinessAdjustments` em turn-engine.ts.
+   */
+  adjust: Record<string, number> = {},
 ): KnowledgeSummary {
   const states = skillStates(mastery)
   const evidenceCount = states.reduce((a, s) => a + s.attempts, 0)
@@ -146,7 +154,11 @@ export function summarize(
       tested.length === 0
         ? null
         : Math.round(
-            (tested.reduce((a, s) => a + (s.box / 5) * 100, 0) / tested.length) *
+            (tested.reduce(
+              (a, s) => a + (s.box / 5) * 100 * (adjust[s.skill.toLowerCase().trim()] ?? 1),
+              0,
+            ) /
+              tested.length) *
               coverageFactor(tested, requiredSkills) *
               consistencyFactor(tested),
           ),

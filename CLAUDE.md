@@ -64,6 +64,7 @@ Termos brasileiros e específicos do projeto que aparecem em todo lugar:
 - **Banco / Auth / Storage:** Supabase (Postgres + RLS, `@supabase/ssr`)
 - **IA:** Vercel AI SDK 5 + OpenAI `gpt-4o-mini` (`@ai-sdk/openai`)
 - **Markdown:** `react-markdown` + `remark-gfm` + `remark-breaks`
+- **PDF → texto:** `unpdf` (extração no servidor; o modelo não lê PDF grande de forma confiável)
 - **Hospedagem:** Vercel (build + CI a partir do Git)
 - **Sub-app experimental** em [`corretor de rubricas/`](corretor%20de%20rubricas/): Next 16 + OpenAI, ainda não integrado.
 
@@ -75,14 +76,15 @@ Versões exatas em [package.json](package.json). Mudou versão? Atualiza este pa
 
 O aluno autenticado abre `/dashboard` e vê:
 
-- **Sidebar** com:
-  - 8 matérias: Português, Inglês, Matemática, Natural Science (Física/Química/Biologia em 10º–12º), Social Science, AP Electives, Mentorship, X-block Electives
-  - 3 prep de exame: ENEM, Vestibular, AP College Board
-  - 3 corretores: Redação ENEM, Correção AP, Ensaio GCD
-  - 4 modos de estudo: Explicar, Revisar, Exercícios, Simulado
-  - Toggle Active Learning (modo socrático)
-- **Chat central** que adapta a resposta com base na combinação selecionada
-- **Outras áreas** (`/dashboard/insights`, `/material`, `/plan`, `/students/[id]`, `/teachers/[id]`): planos de estudo gerados por IA, materiais, insights de aprendizado, gestão admin/professor.
+- **Sidebar** (dez/2026 — igual para todos os papéis, exatamente nesta ordem; ver `lib/navigation/sidebar.ts`):
+  - **Conversas** — Nova conversa + histórico, cada conversa com o objetivo de estudo associado
+  - **Preparação** — ENEM, Vestibular, AP College Board
+  - **Correção** — Redação ENEM, Correção AP, Ensaio GCD
+  - **Conta** — Plano, Ajuda & FAQ, Sair
+  - Rodapé: papel real (`roleLabel`) + e-mail da conta autenticada
+- **Gestão** (Alunos, Professores, Liderança, Admins, Matéria) fica num menu do **cabeçalho**, só para staff, com as mesmas guardas de papel. Não é seção da sidebar.
+- **Chat central** — a conversa é a entrada. O aluno escreve "tenho prova de química semana que vem" ou anexa o PDF; o motor identifica objetivo, escopo e conduz. Não há plano, matéria ou modo para configurar antes.
+- Rotas antigas (`/dashboard/plan`, `/insights`, `/estudar`) continuam existindo e protegidas, mas saíram da navegação.
 
 **A diferença vs ChatGPT.** Em ChatGPT o usuário cola um prompt de "seja meu professor". Em Atenis, **o produto monta o system prompt** toda mensagem com base em (i) série do aluno autenticado vinda do `profiles`, (ii) seleção da sidebar, (iii) regras pedagógicas do projeto. O aluno só escreve a pergunta — o resto é construído por trás.
 
@@ -103,7 +105,7 @@ Isso significa que a mesma pergunta ("explica equação do segundo grau") gera r
     │                  • Postgres com RLS por user_id
     │                  • Storage (mídias dos conteúdos)
     ▼
-[/api/chat — runtime Node, maxDuration 30s]
+[/api/chat — runtime Node, maxDuration 60s]
     │  monta system prompt em camadas
     │  (BASE → série → matéria → sub-matéria
     │   → prep de exame → corretor → modo de estudo)
@@ -128,7 +130,24 @@ Persistência (perfil, planos de estudo, eventos de aprendizado, atribuições) 
 
 ---
 
-## O coração do produto: system prompt em camadas
+## O motor pedagógico (dez/2026)
+
+A especificação oficial é a **ATENIS — ADAPTIVE EXAM PREPARATION SKILL** (seções 1–29; cópia de referência em `Downloads/ATENIS_ADAPTIVE_EXAM_PREPARATION_SKILL_v1.4.md`). A matriz de rastreabilidade das 29 regras está em [docs/SKILL_TRACEABILITY.md](docs/SKILL_TRACEABILITY.md).
+
+Regra de arquitetura: **o que pode ser decidido pelo servidor não é pedido ao modelo.** O modelo escreve explicações; o servidor decide fase, alvo, nível, representação, evidência e prontidão, e confere o que o modelo escreveu.
+
+| Peça | Arquivo | Decide |
+|---|---|---|
+| Classificação do turno | `lib/adaptive/turn-engine.ts` | resposta, continuidade, confusão, contestação, feedback admin, progresso, correção de texto, pedido de simulado |
+| Fases | `lib/adaptive/pedagogical-phase.ts` | descoberta → análise do material → diagnóstico (cobre até 3 habilidades) → ensino → integração (75–90%) → simulado (≥90%) → revisão final (só após simulado aprovado) |
+| Habilidades canônicas | `lib/adaptive/skills.ts` | lista congelada por conversa; tudo escolhe ÍNDICE, nunca escreve nome — identificador estável |
+| Avaliação / evidência | `lib/adaptive/answer-eval.ts`, `evidence.ts` | veredito estruturado em TODAS as fases; tentativa errada é resposta; autocorreção reconstrói o domínio |
+| Texto do material | `lib/adaptive/material-text.ts` | PDF grande vira texto (unpdf); análise recebe amostra; ensino recebe trechos relevantes; citações conferidas contra o texto real |
+| Diagnóstico / simulado | `lib/adaptive/diagnostic.ts`, `simulation.ts` | saída estruturada; trecho escolhido por índice (literal por construção); portões de definição, citação e pergunta cega |
+| Confusão | `lib/adaptive/representation.ts` | servidor escolhe a representação (tabela, analogia com mapeamento, exemplo…) e a MONTA; o modelo só preenche campos |
+| Estado da conversa | `lib/adaptive/thread-state.ts` | objetivo, recorte, habilidades, dificuldade, erros, representações, última avaliação (linha `role=system`, sem migration) |
+
+## Camadas de prompt (histórico — parcialmente substituído pelo motor acima)
 
 **Por que camadas, não um prompt único?**
 
@@ -457,7 +476,7 @@ Padrão de [app/api/study-plan/generate/route.ts](app/api/study-plan/generate/ro
 4. Montar system prompt (idealmente reusando lib/)
 5. Chamar streamText({ model: openai("gpt-4o-mini"), system, messages })
 6. return result.toUIMessageStreamResponse()
-7. export const maxDuration = 30
+7. export const maxDuration = 60 (análise de material grande pode levar ~20 s)
 ```
 
 ### Promover usuário a admin
@@ -486,7 +505,7 @@ Ver [scripts/016_hide_staff_from_gestao.sql](scripts/016_hide_staff_from_gestao.
 
 Em ordem de prioridade:
 
-1. **Alto — `/api/chat` sem rate limit nem auth gate forte.** OpenAI `gpt-4o-mini` é barato, mas o endpoint ainda fica vulnerável a abuso. Adicionar Upstash rate limit + checagem de sessão obrigatória antes do `streamText`.
+1. **Alto — rotas de IA sem rate limit.** Todas as rotas que chamam modelo exigem sessão (`requireUser` / `auth.getUser`; travado por `test/security/ai-routes-require-session.test.ts` — os cinco corretores estavam abertos até dez/2026). Falta rate limit por usuário (Upstash).
 2. **Alto — Sem testes automatizados.** Não há Vitest/Playwright. Considerar smoke tests pelo menos nos corretores ENEM/AP/GCD — regressão silenciosa em rubrica é caríssima.
 3. **Alto — Sem observabilidade.** Sem Sentry/LogRocket nem logs estruturados. Em produção, falha da OpenAI ou do Supabase é invisível.
 4. **Médio — Sub-app `corretor de rubricas/` desalinhado.** Usa Next 16 (não 15.2) e prompt próprio; embora também baseado em OpenAI, não compartilha o adapter/gateway do app principal. Decidir: integrar como módulo ou descontinuar.
@@ -530,7 +549,7 @@ Em ordem de prioridade:
 - **Componentes.** shadcn/ui é o padrão. Só criar componente custom quando o primitivo não atende.
 - **Server vs client.** Server Component por padrão. `"use client"` só quando precisa de hook/estado/event handler/browser API.
 - **Supabase clients.** [lib/supabase/server.ts](lib/supabase/server.ts) em RSC e route handlers; [lib/supabase/client.ts](lib/supabase/client.ts) só em client components.
-- **Rotas API.** App Router (`app/api/.../route.ts`). Pra LLM, definir `maxDuration` (atualmente 30s no `/api/chat`); migrar pra edge runtime quando o handler for puramente streaming.
+- **Rotas API.** App Router (`app/api/.../route.ts`). Pra LLM, definir `maxDuration` (atualmente 60s no `/api/chat`); migrar pra edge runtime quando o handler for puramente streaming.
 - **Env vars.** `NEXT_PUBLIC_*` só pro que pode ir no bundle do cliente. Segredos sem prefixo: `OPENAI_API_KEY` (provider principal de IA de todas as rotas `/api/*`), `SUPABASE_SERVICE_ROLE_KEY` (server-only), `AI_GATEWAY_API_KEY` (opcional — usado só pelo `VercelAIGatewayProvider` preservado como fallback, sem consumidor ativo no Runtime).
 - **Não commitar** `.env.local`, chaves, prints com tokens.
 - **Copyright AP.** Nunca redistribuir material com copyright do College Board. Linkar AP Central, gerar conteúdo original com base no Course and Exam Description (CED).

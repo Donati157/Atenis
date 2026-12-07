@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient } from "@/lib/supabase/server"
+import { objectiveLabel } from "@/lib/adaptive/objective"
 import {
   readinessForObjective,
   type EvidenceRow,
@@ -87,7 +88,12 @@ export async function GET(req: Request) {
     label: readiness.label,
     // Nome curto pra exibir: se há tópico no modelo, ele é mais limpo que
     // a frase que o aluno digitou ("tenho uma prova sobre...").
-    displayName: readiness.matchedTopics[0]?.topic ?? readiness.objective,
+    // Tópico canônico é "objetivo > habilidade" (frase crua do aluno na
+    // frente): aí o rótulo vem do objetivo, sem a moldura de conversa.
+    displayName:
+      readiness.matchedTopics[0]?.topic && !readiness.matchedTopics[0].topic.includes(" > ")
+        ? readiness.matchedTopics[0].topic
+        : objectiveLabel(readiness.objective),
     evidenceCount: readiness.evidenceCount,
     // Só a contagem — o aluno não precisa ver o mapa interno de skills.
     topicCount: readiness.matchedTopics.length,

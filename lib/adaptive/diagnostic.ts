@@ -129,20 +129,94 @@ export function renderDiagnosticBody(
   return lines.join("\n")
 }
 
-/** Corpo do fallback, sem a abertura. */
-export function fallbackDiagnosticBody(objective: string, language: string | null): string {
-  const lang = language && FALLBACK_BODY[language] ? language : "pt"
-  return FALLBACK_BODY[lang](objective)
+/**
+ * Rótulo do assunto para o fallback. Nunca a frase inteira do aluno: no caso
+ * real, com a análise do material falhando, o tutor perguntava "o que você já
+ * sabe sobre Tenho prova sobre as figuras de linguagem presentes no livro...".
+ */
+export function subjectLabel(label: string, language: string | null): string {
+  const t = (label ?? "").trim()
+  const looksLikeRequest =
+    t.length > 60 || /\b(?:tenho\s+prova|me\s+ajud|preciso\s+(?:de|estudar)|help\s+me|i\s+have\s+a\s+test)\b/i.test(t)
+  if (t && !looksLikeRequest) return t
+  return language === "en" ? "the content of your test" : language === "es" ? "el contenido de tu examen" : "o conteúdo da sua prova"
 }
 
-const FALLBACK_BODY: Record<string, (o: string) => string> = {
-  pt: (o) =>
-    `Me explica com suas palavras o que você já sabe sobre ${o}. Pode ser um palpite — quero ver seu ponto de partida.`,
-  en: (o) =>
-    `In your own words, tell me what you already know about ${o}. A guess is fine — I want to see your starting point.`,
-  es: (o) =>
-    `Explícame con tus palabras lo que ya sabes sobre ${o}. Puede ser una suposición — quiero ver tu punto de partida.`,
+// Os alvos são HABILIDADES canônicas, quase sempre frases verbais
+// ("converter porcentagens em frações"). Template que pressupõe substantivo
+// saía agramatical — "Tenta aplicar converter porcentagens…", medido no
+// cenário real de simulado (dez/2026). "Sobre <alvo>:" funciona com os dois,
+// e todo template TERMINA em pergunta: é a próxima ação do aluno.
+const FALLBACK_BY_TYPE: Record<string, Record<DiagnosticQuestionType, (o: string) => string>> = {
+  pt: {
+    recognition: (o) => `Sobre ${o}: que exemplo você reconheceria — e como você o reconheceu?`,
+    application: (o) => `Sobre ${o}, do seu jeito (pode ser um palpite): como você faria isso num caso concreto? Monte um exemplo e resolva — como fica?`,
+    interpretation: (o) => `Sobre ${o}, com suas palavras: que efeito isso produz num texto ou numa situação concreta?`,
+    explanation: (o) => `Sobre ${o}, com suas palavras — pode ser um palpite, quero ver seu ponto de partida: o que você já sabe?`,
+  },
+  en: {
+    recognition: (o) => `About ${o}: what example would you recognize — and how did you recognize it?`,
+    application: (o) => `About ${o}, your own way (a guess is fine): how would you do it in a concrete case? Build an example and solve it — how does it go?`,
+    interpretation: (o) => `About ${o}, in your own words: what effect does it produce in a text or a concrete situation?`,
+    explanation: (o) => `About ${o}, in your own words — a guess is fine, I want to see your starting point: what do you already know?`,
+  },
+  es: {
+    recognition: (o) => `Sobre ${o}: ¿qué ejemplo reconocerías — y cómo lo reconociste?`,
+    application: (o) => `Sobre ${o}, a tu manera (puede ser una suposición): ¿cómo lo harías en un caso concreto? Arma un ejemplo y resuélvelo — ¿cómo queda?`,
+    interpretation: (o) => `Sobre ${o}, con tus palabras: ¿qué efecto produce en un texto o una situación concreta?`,
+    explanation: (o) => `Sobre ${o}, con tus palabras — puede ser una suposición, quiero ver tu punto de partida: ¿qué sabes ya?`,
+  },
 }
+
+/**
+ * Pergunta CEGA escrita pelo servidor sobre um trecho que o modelo escolheu.
+ *
+ * Quando o modelo insiste em nomear o conceito (duas tentativas), o trecho
+ * que ele escolheu continua bom — é literal, veio da lista. Descartá-lo e
+ * cair na pergunta aberta ("me explica o que você sabe sobre X") trocava uma
+ * questão de prova por uma pergunta fraca, e foi nela que o avaliador
+ * penalizou definições certas (auditoria do livro real, dez/2026). Aqui o
+ * servidor mantém o trecho e escreve o enunciado — cego por construção.
+ */
+const BLIND_ANCHORED: Record<string, Record<DiagnosticQuestionType, string>> = {
+  pt: {
+    recognition: "Que recurso ou conceito aparece no trecho acima? Justifique com palavras do próprio trecho.",
+    application: "Que recurso ou conceito aparece no trecho acima? Justifique com palavras do próprio trecho.",
+    interpretation: "Que recurso aparece no trecho acima e que efeito de sentido ele produz? Justifique.",
+    explanation: "O que acontece no trecho acima? Nomeie o recurso ou conceito e explique como você o reconheceu.",
+  },
+  en: {
+    recognition: "What device or concept appears in the excerpt above? Justify using words from the excerpt.",
+    application: "What device or concept appears in the excerpt above? Justify using words from the excerpt.",
+    interpretation: "What device appears in the excerpt above, and what effect does it create? Justify.",
+    explanation: "What is happening in the excerpt above? Name the device or concept and explain how you recognized it.",
+  },
+  es: {
+    recognition: "¿Qué recurso o concepto aparece en el fragmento de arriba? Justifica con palabras del fragmento.",
+    application: "¿Qué recurso o concepto aparece en el fragmento de arriba? Justifica con palabras del fragmento.",
+    interpretation: "¿Qué recurso aparece en el fragmento de arriba y qué efecto produce? Justifica.",
+    explanation: "¿Qué ocurre en el fragmento de arriba? Nombra el recurso o concepto y explica cómo lo reconociste.",
+  },
+}
+
+export function blindAnchoredQuestion(
+  language: string | null,
+  questionType: DiagnosticQuestionType = "recognition",
+): string {
+  const lang = language && BLIND_ANCHORED[language] ? language : "pt"
+  return BLIND_ANCHORED[lang][questionType]
+}
+
+/** Corpo do fallback, sem a abertura. Varia por tipo de questão e por alvo. */
+export function fallbackDiagnosticBody(
+  label: string,
+  language: string | null,
+  questionType: DiagnosticQuestionType = "explanation",
+): string {
+  const lang = language && FALLBACK_BY_TYPE[language] ? language : "pt"
+  return FALLBACK_BY_TYPE[lang][questionType](subjectLabel(label, lang))
+}
+
 
 export function renderDiagnostic(
   q: DiagnosticQuestion,
@@ -210,6 +284,32 @@ export function repeatPendingQuestion(
   return `${text}\n\n${NUDGE[lang]}`
 }
 
+/**
+ * Tipos de questão diagnóstica, alternados pelo SERVIDOR.
+ *
+ * Princípio 3: o diagnóstico mistura definição, reconhecimento, aplicação,
+ * interpretação e explicação. Deixado ao modelo, ele pergunta sempre do mesmo
+ * jeito; aqui a rotação é determinística pelo número de evidências.
+ */
+export const DIAGNOSTIC_QUESTION_TYPES = [
+  "recognition",
+  "application",
+  "interpretation",
+  "explanation",
+] as const
+export type DiagnosticQuestionType = (typeof DIAGNOSTIC_QUESTION_TYPES)[number]
+
+const QUESTION_TYPE_HINT: Record<DiagnosticQuestionType, string> = {
+  recognition: "RECONHECIMENTO — o aluno identifica/reconhece o conceito num caso concreto.",
+  application: "APLICAÇÃO — o aluno usa o conceito para resolver ou produzir algo.",
+  interpretation: "INTERPRETAÇÃO — o aluno explica o efeito/sentido num caso concreto.",
+  explanation: "EXPLICAÇÃO COM PALAVRAS PRÓPRIAS — o aluno explica como e por quê, sem decorar definição.",
+}
+
+export function questionTypeFor(evidenceCount: number): DiagnosticQuestionType {
+  return DIAGNOSTIC_QUESTION_TYPES[Math.max(0, evidenceCount) % DIAGNOSTIC_QUESTION_TYPES.length]
+}
+
 export interface GenerateDiagnosticArgs {
   model: LanguageModel
   /** Objetivo da sessão — delimita o escopo da pergunta. */
@@ -228,6 +328,16 @@ export interface GenerateDiagnosticArgs {
    * recebia o veredito e era perguntado de novo a mesma coisa.
    */
   avoidQuestion?: string | null
+  /**
+   * Habilidade que ESTA questão deve medir, decidida pelo servidor (a próxima
+   * não testada, ou a maior lacuna). Sem isto o diagnóstico tendia a
+   * perguntar sempre a mesma coisa e não cobria o objetivo.
+   */
+  targetSkill?: string | null
+  /** Tipo da questão, alternado pelo servidor (princípio 3). */
+  questionType?: DiagnosticQuestionType | null
+  /** Correção para uma nova tentativa (ex.: a anterior nomeou o conceito). */
+  extraRule?: string | null
   /** Mensagens do aluno, pro modelo ter contexto (inclui o PDF). */
   messages: Parameters<typeof generateObject>[0] extends { messages?: infer M }
     ? M
@@ -261,6 +371,16 @@ export async function generateDiagnostic(
   const avoid = args.avoidQuestion
     ? `\n\nJÁ PERGUNTADO neste objetivo (NÃO repita, e escolha outro trecho):\n"${args.avoidQuestion.slice(0, 300)}"`
     : ""
+  const target = args.targetSkill
+    ? `\n\nHABILIDADE QUE ESTA QUESTÃO DEVE MEDIR: ${args.targetSkill}.`
+    : ""
+  const qtype = args.questionType
+    ? `\nTIPO DE QUESTÃO: ${QUESTION_TYPE_HINT[args.questionType]}`
+    : ""
+  const anchorRule =
+    (args.excerpts ?? []).length > 0
+      ? "\n\nCom material disponível, a questão deve fazer o aluno INTERPRETAR, RECONHECER ou APLICAR algo num trecho da lista TRECHOS DISPONÍVEIS (informe o anchorIndex do trecho usado) — prefira isso a pedir uma definição abstrata. A pergunta tem de ser sobre O TRECHO ESCOLHIDO, não sobre outro. Escolha um trecho em que o que você quer medir REALMENTE ocorre; se nenhum servir, omita anchorIndex.\n\nPERGUNTA CEGA: NÃO diga qual conceito/figura/recurso está no trecho (nada de 'identifique a metáfora'). Pergunte 'que recurso/figura aparece' e peça justificativa. Dizer o nome entrega a resposta e, se o trecho não tiver aquilo, induz o aluno ao erro."
+      : ""
   const material = args.materialSummary
     ? `\n\nO aluno anexou material. Modelo do que ele cobre:\n${args.materialSummary}${excerptList}`
     : "\n\nNão há modelo do material utilizável: faça uma pergunta conceitual do objetivo e omita anchorIndex."
@@ -276,7 +396,9 @@ export async function generateDiagnostic(
       schema: diagnosticQuestionSchema,
       system: `${extra}Você monta UMA questão diagnóstica para medir o que um aluno do ${args.gradeLabel} já sabe.
 
-Objetivo da sessão: ${args.objective}.${skip}${material}${avoid}
+Objetivo da sessão: ${args.objective}.${target}${qtype}${skip}${material}${anchorRule}${avoid}${
+        args.extraRule ? `\n\nATENÇÃO: ${args.extraRule}` : ""
+      }
 
 A pergunta serve para MEDIR, não para ensinar. Ela não pode conter definição,
 explicação nem a própria resposta — se contiver, a medição não vale nada.
@@ -388,6 +510,79 @@ const DEFINITION_PATTERNS: RegExp[] = [
   /\bou\s+seja,\s/i,
   /\bisto\s+é,\s/i,
 ]
+
+/**
+ * A pergunta NOMEIA o conceito que o aluno deveria reconhecer?
+ *
+ * Medido no livro real: "Identifique a hipérbole no trecho 'O corpo pede e
+ * pune'" — o trecho é personificação. A pergunta entregava a resposta (não
+ * era reconhecimento) e afirmava a figura ERRADA; o aluno que seguia a
+ * pergunta era corrigido como errado, e o que repetia a premissa falsa
+ * ouvia "Exato, você acertou!". Princípio 18: não avisar qual conceito usar.
+ *
+ * Só vale para pergunta ANCORADA num trecho: "explique o que é metáfora"
+ * precisa do nome; "identifique a metáfora neste trecho" não.
+ */
+const fold = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/** Nome da CATEGORIA, não de um conceito: "que figura de linguagem aparece?" é pergunta cega. */
+const CATEGORY_NAME =
+  /^(?:figuras? de (?:linguagem|estilo)|linguagem figurada|recursos? (?:expressivos?|estilisticos?|de linguagem|linguisticos?))$/
+
+/** "Comparação (símile)", "personificação ou prosopopeia" → nomes separados. */
+function conceptNames(concept: string): string[] {
+  return fold(concept)
+    .split(/\s*[()/,;:]\s*|\s+(?:e|ou)\s+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 4 && !CATEGORY_NAME.test(p))
+}
+
+/** Tira da pergunta o que está entre aspas e o próprio trecho: citar o trecho não é nomear. */
+function withoutQuotes(question: string, excerpt: string): string {
+  let q = fold(question)
+  const e = fold(excerpt).replace(/^["“«]|["”»]$/g, "").trim()
+  if (e.length >= 10) q = q.split(e).join(" ")
+  return q.replace(/["“«][^"”»]{2,400}["”»]/g, " ")
+}
+
+export function namesTargetConcept(
+  question: string,
+  concepts: string[],
+  /**
+   * Trecho em que a pergunta se ancora. Com ele, vale a regra LARGA: citar o
+   * nome de um conceito em qualquer lugar da pergunta entrega a resposta —
+   * "que efeito a hipérbole provoca?", "que recurso caracteriza a
+   * comparação?". Medido no livro real (dez/2026, auditoria com juiz
+   * externo): a regra estreita deixou passar 5 de 77 perguntas assim, e uma
+   * delas afirmava uma hipérbole que o trecho não tem. Exceção: a palavra
+   * está NO PRÓPRIO TRECHO ("gêmeos paradoxos" é texto do livro).
+   */
+  excerpt?: string,
+  /** Conceitos para a regra larga (sem o vocabulário geral do material). */
+  broadConcepts: string[] = concepts,
+): boolean {
+  const q = fold(question)
+  for (const c of concepts) {
+    const name = fold(c).trim()
+    if (name.length < 4) continue
+    const re = new RegExp(
+      `\\b(?:identifique|encontre|localize|reconheca|aponte|mostre|explique|analise|cite)\\s+(?:a|o|uma|um|as|os)?\\s*${escapeRe(name)}`,
+    )
+    if (re.test(q)) return true
+    if (new RegExp(`\\b(?:a|o|uma|um)\\s+${escapeRe(name)}\\s+(?:presente|usad[ao]|utilizad[ao]|empregad[ao]|no\\s+trecho|neste\\s+trecho|nesse\\s+trecho)`).test(q)) return true
+  }
+  if (excerpt == null) return false
+  const bare = withoutQuotes(question, excerpt)
+  const inExcerpt = fold(excerpt)
+  for (const c of broadConcepts) {
+    for (const name of conceptNames(c)) {
+      if (inExcerpt.includes(name)) continue
+      if (new RegExp(`\\b${escapeRe(name)}(?:s|es)?\\b`).test(bare)) return true
+    }
+  }
+  return false
+}
 
 export function containsDefinition(question: string): boolean {
   return DEFINITION_PATTERNS.some((re) => re.test(question))

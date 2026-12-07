@@ -2,11 +2,9 @@ import {
   consumeStream,
   convertToModelMessages,
   streamText,
-  tool,
-  stepCountIs,
   type UIMessage,
+  type UIMessageChunk,
 } from "ai"
-import { z } from "zod"
 import { openai } from "@ai-sdk/openai"
 import {
   SUBJECT_PROMPTS,
@@ -19,21 +17,66 @@ import {
   type SubSubjectId,
 } from "@/lib/subjects"
 import { createClient } from "@/lib/supabase/server"
-import { recordEvidence } from "@/lib/adaptive/evidence"
+import { recordEvidence, reviseEvidence } from "@/lib/adaptive/evidence"
+import { derivePhase, isObjectiveSpecific } from "@/lib/adaptive/pedagogical-phase"
+import type { DifficultyLevel } from "@/lib/adaptive/error-types"
 import {
-  derivePhase,
-  phaseInstructionPrompt,
-} from "@/lib/adaptive/pedagogical-phase"
+  asksTeachBack,
+  teachBackAddendum,
+  languageDirectives,
+  praisesWrongAnswer,
+  praiseCorrectionNote,
+  adminAck,
+  applyVerdicts,
+  asksPermissionToContinue,
+  canApplyAdminFeedback,
+  classifyTurn,
+  endsWithActivity,
+  fallbackActivity,
+  isYesNoQuestion,
+  masteryMapMarkdown,
+  nextTargetSkill,
+  pickRepresentation,
+  provisionalScopeNote,
+  readinessAdjustments,
+  SELF_CORRECTION_OVERTURNED,
+  SELF_CORRECTION_UPHELD,
+  simulationCorrectionTable,
+  skillStats,
+  stripAdminMarker,
+  teachingDirectives,
+  textCorrectionInstruction,
+  topicForSkill,
+  type ItemVerdict,
+  type TurnKind,
+} from "@/lib/adaptive/turn-engine"
+import {
+  applyScopeAnswer,
+  canonicalize,
+  deriveObjectiveSkills,
+  resolveSkills,
+} from "@/lib/adaptive/skills"
+import {
+  generateRepresentation,
+  renderRepresentation,
+  representationOpener,
+} from "@/lib/adaptive/representation"
+import { generateSimulation, quoteBank, renderSimulation } from "@/lib/adaptive/simulation"
+import {
+  extractMaterialTexts,
+  fabricatedQuoteNote,
+  fabricatedQuotes,
+  relevantPassages,
+  verifyExcerpts,
+  withMaterialAsText,
+  type MaterialText,
+} from "@/lib/adaptive/material-text"
 import { readinessForObjective, type MasteryRow } from "@/lib/adaptive/recommendation"
 import {
   languageDirectivePrompt,
   resolveResponseLanguage,
 } from "@/lib/adaptive/response-language"
-import {
-  isConfusionMessage,
-  isContinuationMessage,
-  resolveObjective,
-} from "@/lib/adaptive/objective"
+import { objectiveLabel, resolveObjective } from "@/lib/adaptive/objective"
 import { summarize } from "@/lib/adaptive/knowledge-state"
 import { composeSystemPrompt } from "@/lib/adaptive/prompt-compose"
 import {
@@ -45,7 +88,7 @@ import {
   saveMaterialAnalysis,
   type MaterialAnalysis,
 } from "@/lib/adaptive/material"
-import { evaluateAnswer, confidenceOf } from "@/lib/adaptive/answer-eval"
+import { evaluateAnswer, confidenceOf, overallVerdict } from "@/lib/adaptive/answer-eval"
 import {
   EMPTY_STATE,
   evidenceTopic,
@@ -60,6 +103,9 @@ import {
   fallbackDiagnosticBody,
   generateDiagnostic,
   renderDiagnosticBody,
+  namesTargetConcept,
+  blindAnchoredQuestion,
+  questionTypeFor,
   repeatPendingQuestion,
   verdictAcknowledgement,
 } from "@/lib/adaptive/diagnostic"
@@ -184,7 +230,11 @@ ${noEnemRule}
 Sempre adapte profundidade, vocabulário e escopo ao que esse aluno tem que saber HOJE.`
 }
 
-export const maxDuration = 30
+// 60 s: teto permitido em qualquer plano da Vercel. Com 30 s, a análise de
+// um material grande (medido: 20–40 s com o livro inteiro) era cortada no
+// meio da resposta. A análise agora tem orçamento próprio (amostra + 15 s
+// por tentativa), mas o limite da rota não pode ser o gargalo.
+export const maxDuration = 60
 
 // NOTA: BASE_SYSTEM, VOICE_PROMPT e TEACHING_METHODS_PROMPT saíram daqui.
 //
@@ -293,23 +343,6 @@ liste todos de uma vez; escolha o mais relevante pro contexto.
 ${lines.join("\n")}`
 }
 
-// Schema da tool de coleta de domínio. A IA chama quando avalia que o
-// aluno demonstrou (ou não) domínio de um tópico específico.
-const recordMasterySchema = z.object({
-  subject: z
-    .string()
-    .describe("Matéria do tópico, ex: 'Matemática', 'Química', 'Português'."),
-  topic: z
-    .string()
-    .describe(
-      "Tópico específico avaliado, ex: 'função quadrática', 'crase', 'estequiometria', 'conversão decimal-binário'.",
-    ),
-  correct: z
-    .boolean()
-    .describe(
-      "true se o aluno demonstrou domínio do tópico (acertou / explicou bem); false se errou ou demonstrou que ainda não domina.",
-    ),
-})
 
 // Media types que o @ai-sdk/openai aceita como file part (imagem e PDF).
 // Qualquer outro tipo quebra convertToModelMessages com
@@ -377,10 +410,19 @@ function sanitizeMessagesForOpenAI(messages: UIMessage[]): UIMessage[] {
  * segundos sem acrescentar nada à questão.
  */
 /** Se a leitura do material falhar, pergunta o recorte sem fingir que leu. */
+/**
+ * Quando a ANÁLISE falha (não a leitura). Não diz "não consegui ler o
+ * arquivo": o texto foi extraído, e essa frase empurrava o aluno a reenviar
+ * o material — que é exatamente o que o produto promete não pedir.
+ */
 function scopeFallbackBody(language: string | null): string {
-  if (language === "en") return "I could not read that file. What exactly falls on your test?"
-  if (language === "es") return "No pude leer ese archivo. ¿Qué entra exactamente en tu examen?"
-  return "Não consegui ler esse arquivo. O que exatamente cai na sua prova?"
+  if (language === "en") {
+    return "I have your material here, but I couldn't map its content just now. Tell me: what exactly falls on your test?"
+  }
+  if (language === "es") {
+    return "Tengo tu material aquí, pero no pude mapear su contenido ahora. Dime: ¿qué entra exactamente en tu examen?"
+  }
+  return "Estou com seu material aqui, mas não consegui mapear o conteúdo agora. Me conta: o que exatamente cai na sua prova?"
 }
 
 function stripFileParts(messages: ModelMessage[]): ModelMessage[] {
@@ -444,6 +486,18 @@ export async function POST(req: Request) {
   // Filtra anexos incompatíveis com OpenAI antes de qualquer outra coisa.
   const messages = sanitizeMessagesForOpenAI(rawMessages)
   mark("sanitize_attachments")
+
+  // TEXTO DO MATERIAL — extraído pelo servidor, em PARALELO com as leituras
+  // do banco (não soma ao tempo até o primeiro conteúdo). Ver
+  // lib/adaptive/material-text.ts: o PDF de um livro inteiro ia cru ao
+  // modelo, que não o lia ("NAO LI") e inventava citações.
+  const materialTextsP: Promise<MaterialText[]> =
+    vanillaMode || incomingMode === "fast"
+      ? Promise.resolve([])
+      : extractMaterialTexts(messages).then(
+          (v) => v,
+          () => [],
+        )
 
   // Resolve o modo (com compat pro vanillaMode antigo).
   const mode: ChatMode = incomingMode === "fast" || vanillaMode ? "fast" : "atenis"
@@ -664,204 +718,456 @@ export async function POST(req: Request) {
     })
   }
 
+  // ═══════════════════════════════════════════════════════════════════
   // ESTADO E FASE — decididos no SERVIDOR, não pelo modelo.
+  //
+  // A ordem abaixo é a do turno:
+  //   1. classifica a fala do aluno (lib/adaptive/turn-engine.ts);
+  //   2. fixa as habilidades canônicas (identificador estável);
+  //   3. trata as falas que NÃO são resposta (feedback admin, progresso,
+  //      contestação, correção de texto, pedido de simulado);
+  //   4. AVALIA a resposta, se houver questão pendente — em QUALQUER fase;
+  //   5. recalcula a fase com a evidência nova;
+  //   6. decide alvo, dificuldade, representação e diretivas;
+  //   7. responde por um dos três caminhos: diagnóstico estruturado,
+  //      modelagem do material, ou ensino em texto livre.
+  // ═══════════════════════════════════════════════════════════════════
   const lastUserText = userTexts[userTexts.length - 1] ?? ""
-  const awaitingAnswer = isContinuationMessage(lastUserText)
-  const studentConfused = isConfusionMessage(lastUserText)
-
-  const hasMaterial = messages.some((m) =>
-    m.parts.some((p) => p.type === "file"),
-  )
-
+  const lastUserMsg = messages[messages.length - 1]
+  const thisTurnHasFile =
+    lastUserMsg?.role === "user" && lastUserMsg.parts.some((p) => p.type === "file")
+  const hasMaterial = messages.some((m) => m.parts.some((p) => p.type === "file"))
   // Análise do material: uma vez por thread, em cache (já lida em paralelo).
-  // Sem ela o tutor diagnostica no escuro e cai em pergunta genérica.
   const materialAnalysis: MaterialAnalysis | null = hasMaterial ? cachedMaterial : null
-
-  // A prontidão leva em conta a COBERTURA do escopo que o material exige —
-  // dominar 2 de 8 habilidades não é 100% de prontidão pra prova.
-  const knowledge = summarize(
-    resolvedObjective
-      ? readinessForObjective(masteryRows, resolvedObjective).matchedTopics
-      : [],
-    cachedMaterial?.skills ?? [],
-  )
-
-  const decision0 = derivePhase({
-    objective: resolvedObjective,
-    matchedMastery: resolvedObjective
-      ? readinessForObjective(masteryRows, resolvedObjective).matchedTopics
-      : [],
-    hasMaterial,
-    materialAnalyzed: hasMaterial ? materialAnalysis !== null : undefined,
-    studentConfused,
-    requiredSkills: materialAnalysis?.skills ?? [],
-  })
-
   const responseLanguage = resolveResponseLanguage(userTexts)
+  const gradeLabel = gradeLevel ? GRADE_LABELS[gradeLevel] ?? gradeLevel : "Ensino Médio"
+  const model = openai("gpt-4o-mini")
+  const excerpts = materialAnalysis?.excerpts ?? []
+  const materialTexts = await materialTextsP
+  mark("extract_material_text")
+  /** Texto real do material — fonte da verdade para conferir citações. */
+  const materialFullText = materialTexts.map((m) => m.text).join("\n\n")
 
-  // ───────────────────────────────────────────────────────────────────
-  // AVALIAÇÃO DA RESPOSTA — quebra o DEADLOCK do diagnóstico.
-  //
-  // Medido no fluxo real (conta de aluno independente, banco de produção):
-  // 5 turnos, 5 perguntas diagnósticas, nenhuma avaliação. O tutor nunca
-  // ensinava. A causa era um ciclo fechado: evidência só era escrita pela
-  // tool `record_mastery`, que só existe no `streamText`; a fase
-  // `diagnostic` retorna ANTES do `streamText`; e só se sai de `diagnostic`
-  // com evidência suficiente. Para ter evidência era preciso sair, e para
-  // sair era preciso ter evidência.
-  //
-  // Aqui o servidor avalia a resposta contra a questão que ELE guardou,
-  // grava a evidência e recalcula a fase. O avanço passa a ser consequência
-  // de evidência registrada — não de o modelo decidir avançar.
-  // ───────────────────────────────────────────────────────────────────
-  let decision = decision0
-  let masteryAfter = masteryRows
-  let pendingQuestion = threadStateRow.state.pending
-  let verdictForPrompt: string | null = null
+  // Cópia de trabalho do estado pedagógico desta conversa.
+  let tstate: ThreadState = { ...threadStateRow.state }
+  const pending = tstate.pending
 
-  const pending = threadStateRow.state.pending
-  if (
-    !isFast &&
-    decision0.phase === "diagnostic" &&
-    resolvedObjective &&
-    pending &&
-    pending.question.length > 0 &&
-    !awaitingAnswer &&
-    !studentConfused
-  ) {
-    const verdict = await evaluateAnswer({
-      model: openai("gpt-4o-mini"),
-      question: pending.question,
-      answer: lastUserText,
-      excerpts: materialAnalysis?.excerpts ?? [],
+  const turnKind: TurnKind = isFast
+    ? "answer"
+    : classifyTurn(lastUserText, {
+        hasLastEvaluated: !!tstate.lastEvaluated && tstate.lastEvaluated.items.length > 0,
+        hasAttachment: thisTurnHasFile,
+      })
+  mark("classify_turn")
+
+  const studentConfused = turnKind === "confusion"
+  // Falas que NUNCA geram evidência e mantêm a questão pendente de pé.
+  let awaitingAnswer = turnKind === "continuation" || turnKind === "progress_request"
+
+  // ── HABILIDADES CANÔNICAS ─────────────────────────────────────────────
+  if (!isFast && resolvedObjective) {
+    const r = resolveSkills({
+      current: tstate.skills,
+      materialSkills: materialAnalysis?.skills ?? null,
+      currentFromMaterial: tstate.skillsFromMaterial,
     })
-    mark("answer_eval")
-
-    // `not_an_answer` NÃO vira evidência. Inventar uma tentativa aqui
-    // envenenaria o modelo do aluno — e foi por isso que "entendi" já
-    // chegou a subir a prontidão sem o aluno fazer nada.
-    if (verdict && verdict.kind === "answered") {
-      // Tópico nomeado DENTRO do objetivo e sanitizado — ver
-      // lib/adaptive/thread-state.ts. Sem isso a evidência era gravada e
-      // ficava órfã: não casava com o objetivo, não contava pra fase.
-      const topic = evidenceTopic(resolvedObjective, pending.skill)
-      const correct = verdict.verdict === "correct"
-      await recordEvidence({
-        userId,
-        subject: subject ?? "geral",
-        topic,
-        correct,
-        confidence: confidenceOf(verdict),
-        source: "chat",
-        // Idempotente por turno: replay do mesmo histórico não reconta.
-        evidenceKey: `chat:${threadId ?? "no-thread"}:${userTexts.length}:${topic}`,
-        threadId: threadId ?? null,
-        detail: `diagnostico:${verdict.verdict}${
-          verdict.errorType ? `:${verdict.errorType}` : ""
-        }`,
-      })
-      mark("record_evidence")
-
-      // Reflete a tentativa nas linhas já lidas, em vez de reler o banco:
-      // mesmo resultado, sem um round trip no caminho crítico.
-      const norm = (x: string) => x.toLowerCase().trim()
-      const idx = masteryRows.findIndex((m) => norm(m.topic) === norm(topic))
-      if (idx >= 0) {
-        const m = masteryRows[idx]
-        masteryAfter = [...masteryRows]
-        masteryAfter[idx] = {
-          ...m,
-          times_seen: m.times_seen + 1,
-          times_correct: m.times_correct + (correct ? 1 : 0),
-          box: correct ? Math.min(5, m.box + 1) : 1,
-        }
-      } else {
-        masteryAfter = [
-          ...masteryRows,
-          {
-            subject: subject ?? "geral",
-            topic,
-            box: correct ? 2 : 1,
-            times_seen: 1,
-            times_correct: correct ? 1 : 0,
-            last_seen: new Date().toISOString(),
-            next_review: new Date().toISOString(),
-          },
-        ]
+    if (r.changed) tstate = { ...tstate, skills: r.skills, skillsFromMaterial: true }
+    // Sem material, ou com material cuja análise não trouxe habilidades:
+    // deriva do objetivo. Sem lista canônica não há alvo, e o tutor passava a
+    // dar mini-lesson do que o aluno tinha acabado de acertar.
+    const materialHasSkills = (materialAnalysis?.skills?.length ?? 0) > 0
+    const canDerive = !hasMaterial || (materialAnalysis !== null && !materialHasSkills)
+    if (tstate.skills.length === 0 && canDerive && isObjectiveSpecific(resolvedObjective)) {
+      const derived = await deriveObjectiveSkills({ model, objective: resolvedObjective, gradeLabel })
+      mark("derive_skills")
+      tstate = {
+        ...tstate,
+        skills: derived.length > 0 ? derived : [sanitizeLabel(resolvedObjective, 120)],
+        skillsFromMaterial: false,
       }
+    }
+  }
+  let skills = tstate.skills
 
-      pendingQuestion = null
-      verdictForPrompt = verdict.verdict
+  /**
+   * Linhas de domínio que pertencem a ESTE objetivo.
+   *
+   * Primário: igualdade EXATA com o tópico canônico de cada habilidade
+   * (`evidenceTopic(objetivo, skills[i])`) — o identificador estável.
+   * Secundário: o casamento por substring de `readinessForObjective`, só
+   * para evidência gravada antes das habilidades canônicas existirem.
+   */
+  const matchedOf = (rows: MasteryRow[]): MasteryRow[] => {
+    if (!resolvedObjective) return []
+    const canonical = new Set(
+      skills.map((sk) => evidenceTopic(resolvedObjective, sk).toLowerCase().trim()),
+    )
+    const out = new Map<string, MasteryRow>()
+    for (const r of rows) {
+      if (canonical.has(r.topic.toLowerCase().trim())) out.set(r.topic, r)
+    }
+    for (const r of readinessForObjective(rows, resolvedObjective).matchedTopics) {
+      if (!out.has(r.topic)) out.set(r.topic, r)
+    }
+    return [...out.values()]
+  }
+  const statsOf = (rows: MasteryRow[]) =>
+    resolvedObjective ? skillStats(resolvedObjective, skills, rows) : []
+  const phaseFor = (rows: MasteryRow[]) =>
+    derivePhase({
+      objective: resolvedObjective,
+      matchedMastery: matchedOf(rows),
+      hasMaterial,
+      // Analisado = há cache da análise OU o estado da conversa já tem as
+      // habilidades vindas do material. Medido: uma conversa perdeu o cache
+      // entre turnos e entrou em ciclo de reanálise ("deixa eu ler seu
+      // material" três vezes). O estado é a fonte mais confiável.
+      materialAnalyzed: hasMaterial
+        ? materialAnalysis !== null || (tstate.skillsFromMaterial && tstate.skills.length > 0)
+        : undefined,
+      studentConfused,
+      requiredSkills: skills,
+      simulationsPassed: tstate.simulationsPassed,
+    })
 
-      decision = derivePhase({
-        objective: resolvedObjective,
-        matchedMastery: readinessForObjective(masteryAfter, resolvedObjective).matchedTopics,
-        hasMaterial,
-        materialAnalyzed: hasMaterial ? materialAnalysis !== null : undefined,
-        studentConfused,
-        requiredSkills: materialAnalysis?.skills ?? [],
-      })
+  let masteryAfter: MasteryRow[] = masteryRows
+  /** Reflete uma evidência nas linhas já lidas, sem reler o banco. */
+  const reflect = (topic: string, subj: string, correct: boolean) => {
+    const norm = (x: string) => x.toLowerCase().trim()
+    const idx = masteryAfter.findIndex((m) => norm(m.topic) === norm(topic))
+    if (idx >= 0) {
+      const m = masteryAfter[idx]
+      masteryAfter = [...masteryAfter]
+      masteryAfter[idx] = {
+        ...m,
+        times_seen: m.times_seen + 1,
+        times_correct: m.times_correct + (correct ? 1 : 0),
+        box: correct ? Math.min(5, m.box + 1) : 1,
+      }
+    } else {
+      masteryAfter = [
+        ...masteryAfter,
+        {
+          subject: subj,
+          topic,
+          box: correct ? 2 : 1,
+          times_seen: 1,
+          times_correct: correct ? 1 : 0,
+          last_seen: new Date().toISOString(),
+          next_review: new Date().toISOString(),
+        },
+      ]
     }
   }
 
-  // O estado do aluno no prompt tem de refletir a evidência recém gravada,
-  // senão a fase de ensino recebe um retrato velho por um turno.
-  const knowledgeAfter =
-    masteryAfter === masteryRows
-      ? knowledge
-      : summarize(
-          resolvedObjective
-            ? readinessForObjective(masteryAfter, resolvedObjective).matchedTopics
-            : [],
-          cachedMaterial?.skills ?? [],
-        )
+  const extras: string[] = []
+  /** Texto escrito pelo SERVIDOR antes da resposta (mapa, tabela, avisos). */
+  const prefixes: string[] = []
+  let lastVerdicts: ItemVerdict[] = []
+  let phaseOverride: string | null = null
+  /** Pula o diagnóstico estruturado: o turno pede texto livre. */
+  let forceFreeText = false
+  let simulationRequested = false
 
-  /**
-   * Grava objetivo + questão pendente. Awaited DENTRO do stream: promise
-   * solta morre quando o handler serverless retorna (já medido nesta
-   * sessão, com a análise do material).
-   */
-  const persistThreadState = async (nextPending: ThreadState["pending"]) => {
-    if (!threadId || isFast) return
-    await saveThreadState(
-      threadId,
-      userId,
-      { objective: resolvedObjective, pending: nextPending },
-      threadStateRow.rowId,
+  // ── FEEDBACK ADMINISTRATIVO (princípio 25) ────────────────────────────
+  // Nunca é resposta acadêmica. Só um administrador real ajusta o
+  // comportamento — e só desta conversa; ninguém altera regra global pelo chat.
+  if (turnKind === "admin_feedback") {
+    awaitingAnswer = true
+    const content = stripAdminMarker(lastUserText)
+    const applied = canApplyAdminFeedback(userRole) && content.length > 0
+    if (applied) tstate = { ...tstate, directives: [...tstate.directives, content].slice(-5) }
+    prefixes.push(adminAck(responseLanguage, applied, content))
+  }
+
+  // ── PEDIDO DE PROGRESSO (princípio 22) ────────────────────────────────
+  if (turnKind === "progress_request" && resolvedObjective) {
+    const st = statsOf(masteryRows)
+    const ks = summarize(matchedOf(masteryRows), skills, readinessAdjustments(st, tstate))
+    prefixes.push(masteryMapMarkdown(st, ks.readiness, responseLanguage))
+  }
+
+  // ── CONTESTAÇÃO DA CORREÇÃO (princípio 7) ─────────────────────────────
+  if (turnKind === "contest" && tstate.lastEvaluated && resolvedObjective && userId) {
+    const le = tstate.lastEvaluated
+    const previous = le.items.map((it, k) => `item ${k + 1}: ${it.verdict}`).join("; ")
+    const re = await evaluateAnswer({
+      model,
+      question: le.question,
+      answer: le.answer,
+      skills,
+      excerpts,
+      contest: { argument: lastUserText, previous },
+    })
+    mark("reevaluate")
+    const rank = { incorrect: 0, partial: 1, correct: 2 } as const
+    let improved = 0
+    const items = [...le.items]
+    let errors = [...tstate.errors]
+    if (re && re.kind === "answered") {
+      for (let k = 0; k < items.length; k++) {
+        const old = items[k]
+        const neu = re.items[k]
+        // A reavaliação só pode MELHORAR o veredito: nunca penalizar o aluno
+        // por um erro do tutor, nem por ter contestado.
+        if (!neu || rank[neu.verdict] <= rank[old.verdict]) continue
+        const nowCorrect = neu.verdict === "correct"
+        if (nowCorrect && !old.correct) {
+          await reviseEvidence({
+            userId,
+            evidenceKey: old.evidenceKey,
+            subject: old.subject,
+            topic: old.topic,
+            correct: true,
+          })
+        }
+        // O erro que tinha sido atribuído a essa habilidade deixa de contar
+        // para recorrência.
+        const lastErr = errors.map((e) => e.s).lastIndexOf(old.skillIndex)
+        if (lastErr >= 0) errors = errors.filter((_, i) => i !== lastErr)
+        items[k] = { ...old, verdict: neu.verdict, correct: nowCorrect }
+        improved++
+      }
+    }
+    if (improved > 0) {
+      // Domínio reconstruído no banco: relê para a prontidão do turno.
+      const { data } = await supabase
+        .from("topic_mastery")
+        .select("subject, topic, box, times_seen, times_correct, last_seen, next_review")
+        .eq("user_id", userId)
+        .limit(200)
+      if (data) masteryAfter = data as MasteryRow[]
+    }
+    tstate = { ...tstate, errors, lastEvaluated: { ...le, items } }
+    extras.push(improved > 0 ? SELF_CORRECTION_OVERTURNED : SELF_CORRECTION_UPHELD)
+    awaitingAnswer = true
+    // Explicar a correção é feedback, não pré-ensino: vai por texto livre.
+    forceFreeText = true
+  }
+
+  // ── PEDIDO DE CORREÇÃO DE TEXTO ───────────────────────────────────────
+  // Não força diagnóstico antes: o aluno pediu avaliação de um texto.
+  if (turnKind === "correction_request") {
+    awaitingAnswer = true
+    forceFreeText = true
+    phaseOverride = textCorrectionInstruction(examPrep, lastUserText)
+  }
+
+  // ── PEDIDO EXPLÍCITO DE SIMULADO ──────────────────────────────────────
+  // A mensagem do aluno tem precedência: ele pode pedir para ser testado
+  // antes dos ~90%. O simulado também mapeia lacunas.
+  if (turnKind === "simulation_request" && resolvedObjective) {
+    simulationRequested = true
+    awaitingAnswer = true
+    forceFreeText = true
+  }
+
+  // ── RESPOSTA À PERGUNTA DE RECORTE ────────────────────────────────────
+  // Não é evidência (não mede conhecimento): vira FOCO. Reordena as
+  // habilidades — o que cai na prova vem primeiro — e completa a lista com o
+  // que o aluno citou e o material não listou. Medido no material real: a
+  // resposta era ignorada e o diagnóstico seguinte perguntava outra coisa.
+  let scopeApplied = false
+  if (!isFast && pending?.kind === "scope" && (turnKind === "answer" || turnKind === "yes_no")) {
+    // A nota é salva SEMPRE — mesmo sem habilidades ainda (análise falhou):
+    // assim a análise seguinte sabe o recorte e não pergunta de novo.
+    tstate = { ...tstate, scopeNote: lastUserText.slice(0, 300), pending: null }
+    if (skills.length > 0) {
+      const focused = await applyScopeAnswer({
+        model,
+        answer: lastUserText,
+        skills,
+        concepts: materialAnalysis?.concepts ?? [],
+      })
+      mark("scope_focus")
+      tstate = { ...tstate, skills: focused }
+      skills = focused
+    }
+    scopeApplied = true
+  }
+
+  // ── AVALIAÇÃO DA RESPOSTA — em TODAS as fases ─────────────────────────
+  //
+  // Única fonte de evidência. Substitui a tool `record_mastery`, que
+  // dependia de o modelo decidir chamá-la e escrevia o nome da habilidade em
+  // texto livre a cada vez. Aqui o servidor julga a fala contra o que ELE
+  // guardou como pendente, e a habilidade é um ÍNDICE da lista canônica.
+  const isAnswerTurn =
+    !scopeApplied &&
+    pending?.kind !== "scope" &&
+    (turnKind === "answer" ||
+      (turnKind === "yes_no" && !!pending && isYesNoQuestion(pending.question)))
+  if (turnKind === "yes_no" && !isAnswerTurn) awaitingAnswer = true
+
+  let evaluatedThisTurn = false
+  if (!isFast && resolvedObjective && userId && pending && pending.question && isAnswerTurn) {
+    const verdict = await evaluateAnswer({
+      model,
+      question: pending.question,
+      answer: lastUserText,
+      skills,
+      expectedSkillIndex: pending.skillIndex,
+      excerpts,
+    })
+    mark("answer_eval")
+
+    if (verdict && verdict.kind === "answered" && verdict.items.length > 0) {
+      const subj = subject ?? "geral"
+      const recorded: NonNullable<ThreadState["lastEvaluated"]>["items"] = []
+      // Sequencial de propósito: dois itens na mesma habilidade em paralelo
+      // fariam leitura-depois-escrita concorrente no mesmo topic_mastery.
+      for (let k = 0; k < verdict.items.length; k++) {
+        const it = verdict.items[k]
+        const topic =
+          topicForSkill(resolvedObjective, skills, it.skillIndex) ??
+          evidenceTopic(resolvedObjective, pending.skill || resolvedObjective)
+        const correct = it.verdict === "correct"
+        const evidenceKey = `chat:${threadId ?? "no-thread"}:${userTexts.length}:${k}:${topic}`.slice(0, 240)
+        await recordEvidence({
+          userId,
+          subject: subj,
+          topic,
+          correct,
+          confidence: confidenceOf(it),
+          source: "chat",
+          evidenceKey,
+          threadId,
+          detail: `${pending.kind}:${it.verdict}${it.errorType ? `:${it.errorType}` : ""}`,
+        })
+        reflect(topic, subj, correct)
+        recorded.push({
+          evidenceKey,
+          topic,
+          subject: subj,
+          correct,
+          verdict: it.verdict,
+          skillIndex: it.skillIndex,
+        })
+      }
+      mark("record_evidence")
+      tstate = applyVerdicts(tstate, verdict.items)
+      tstate = {
+        ...tstate,
+        pending: null,
+        lastEvaluated: {
+          question: pending.question,
+          answer: lastUserText.slice(0, 2000),
+          items: recorded,
+        },
+      }
+      lastVerdicts = verdict.items
+      evaluatedThisTurn = true
+      // Simulado devolvido com desempenho alto conta para a revisão final.
+      if (pending.kind === "simulation" && verdict.items.length >= 2) {
+        const ok = verdict.items.filter((it) => it.verdict === "correct").length
+        if (ok / verdict.items.length >= 0.8) {
+          tstate = { ...tstate, simulationsPassed: tstate.simulationsPassed + 1 }
+        }
+      }
+    }
+  }
+
+  // ── FASE com a evidência nova ─────────────────────────────────────────
+  let decision = phaseFor(masteryAfter)
+  if (simulationRequested) {
+    decision = { ...decision, phase: "simulation", rationale: "Pedido explícito do aluno." }
+  } else if (forceFreeText && (decision.phase === "diagnostic" || decision.phase === "discovery")) {
+    decision = { ...decision, phase: "teach_practice" }
+  }
+  // Fala que não respondeu à questão diagnóstica pendente: a questão continua
+  // de pé — responder outra coisa agora seria ensinar antes de medir.
+  if (decision.phase === "diagnostic" && isAnswerTurn && !evaluatedThisTurn && pending) {
+    awaitingAnswer = true
+  }
+
+  // ── CONFUSÃO: representação decidida pelo servidor (9–12) ────────────
+  let confusionRep: ReturnType<typeof pickRepresentation> | null = null
+  if (studentConfused) {
+    const rep = pickRepresentation(tstate.usedReps, tstate.preferredRep)
+    confusionRep = rep
+    tstate = { ...tstate, usedReps: [...tstate.usedReps, rep.id].slice(-10), lastRep: rep.id }
+    extras.push(
+      `## REPRESENTAÇÃO OBRIGATÓRIA NESTA RESPOSTA (decidida pelo servidor)
+${rep.instruction}
+Não repita a explicação anterior com mais palavras — é outra representação. "Acho que entendi" não é evidência: termine com UMA pergunta curta que exija APLICAR, não "entendeu?".${
+        pending?.kind === "diagnostic"
+          ? "\nO aluno não entendeu a PERGUNTA diagnóstica pendente. Reformule a MESMA pergunta com essa representação, sem ensinar o conceito avaliado e sem dar a resposta."
+          : ""
+      }`,
     )
   }
 
-  // PROMPT COMPOSTO POR FASE.
-  //
-  // Antes: BASE + VOZ + MÉTODO completo em todo request (~13,4k tokens),
-  // mandando instrução de SIMULADO durante o DIAGNÓSTICO. Agora entra só o
-  // que a fase atual precisa.
-  const extras: string[] = []
+  // ── ALVO, DIFICULDADE, DIRETIVAS ──────────────────────────────────────
+  const statsAfter = statsOf(masteryAfter)
+  let targetIdx = nextTargetSkill(statsAfter, tstate.errors)
+  if (decision.phase === "diagnostic") {
+    // Cobertura primeiro: a próxima habilidade ainda não testada.
+    const untested = statsAfter.find((s) => s.state === "UNTESTED")
+    if (untested) targetIdx = untested.index
+  }
+  const target = targetIdx != null ? statsAfter[targetIdx] ?? null : null
+  const difficulty = ((target ? tstate.difficulty[String(target.index)] : undefined) ?? 1) as DifficultyLevel
+  const teachingPhases = ["teach_practice", "remediation", "integration", "simulation", "assess", "ready"]
+  const isTeachingPhase = teachingPhases.includes(decision.phase)
+
+  if (!isFast && isTeachingPhase && !phaseOverride) {
+    extras.push(
+      ...teachingDirectives({
+        // Integração e simulado misturam habilidades: sem alvo único.
+        target: decision.phase === "integration" || decision.phase === "simulation" ? null : target,
+        difficulty,
+        lastVerdicts,
+        errors: tstate.errors,
+        preferredRep: tstate.preferredRep,
+        adminDirectives: tstate.directives,
+        skills,
+      }),
+      ...languageDirectives(materialAnalysis?.vocabulary ?? []),
+    )
+  }
+
+  // Simulado devolvido: a tabela de correção sai do SERVIDOR (princípio 21).
+  if (lastVerdicts.length >= 2) {
+    prefixes.push(simulationCorrectionTable(lastVerdicts, skills, responseLanguage))
+    extras.push(
+      `## O SERVIDOR JÁ MOSTROU A TABELA DE CORREÇÃO DO SIMULADO
+Não repita a tabela. Para cada item errado ou parcial, faça uma intervenção cirúrgica e curta na lacuna (o tipo de erro está indicado acima). Depois aplique novas questões só sobre as lacunas — ou um novo simulado, se tudo estiver certo. Não reinicie o conteúdo.`,
+    )
+  }
+
+  if (simulationRequested) {
+    extras.push(
+      `## O ALUNO PEDIU UM SIMULADO
+Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado também serve para mapear lacunas. Cubra as habilidades do escopo: ${skills.join("; ") || resolvedObjective}.`,
+    )
+  }
+
+  // Sem material: o escopo é provisório, e o aluno precisa saber disso.
+  const firstTutorTurn = !messages.some((m) => m.role === "assistant")
+  if (!isFast && !hasMaterial && resolvedObjective && firstTutorTurn && decision.phase === "diagnostic") {
+    prefixes.unshift(provisionalScopeNote(objectiveLabel(resolvedObjective) ?? resolvedObjective, responseLanguage))
+  }
+
+  // ── PROMPT COMPOSTO POR FASE ──────────────────────────────────────────
+  if (!isFast && tstate.scopeNote) {
+    extras.push(
+      `## O QUE CAI NA PROVA (dito pelo aluno)\n"${tstate.scopeNote}"\nPriorize isso. Não pergunte de novo o que cai.`,
+    )
+  }
   if (!isFast) {
     if (recentRes) extras.push(recentRes)
     if (dueRes) extras.push(dueRes)
     if (subject && SUBJECT_PROMPTS[subject]) extras.push(SUBJECT_PROMPTS[subject])
-    if (subSubject && SUB_SUBJECT_PROMPTS[subSubject]) {
-      extras.push(SUB_SUBJECT_PROMPTS[subSubject])
-    }
+    if (subSubject && SUB_SUBJECT_PROMPTS[subSubject]) extras.push(SUB_SUBJECT_PROMPTS[subSubject])
     if (examPrep && EXAM_PROMPTS[examPrep]) extras.push(EXAM_PROMPTS[examPrep])
     if (corrector && CORRECTOR_PROMPTS[corrector]) extras.push(CORRECTOR_PROMPTS[corrector])
   }
 
-  // VEREDITO DO SERVIDOR sobre a última resposta. Entra como fato, não como
-  // pedido: sem isto o tutor avançava de fase sem nunca reconhecer o que o
-  // aluno acabou de acertar ou errar — e o aluno não sabia como tinha ido.
-  if (verdictForPrompt) {
-    const comoFoi =
-      verdictForPrompt === "correct"
-        ? "ACERTOU"
-        : verdictForPrompt === "partial"
-          ? "ACERTOU EM PARTE"
-          : "ERROU"
-    extras.push(
-      `## RESPOSTA ANTERIOR DO ALUNO\nO servidor já avaliou: o aluno ${comoFoi}. Reconheça isso em uma frase curta antes de seguir, sem reapresentar a mesma pergunta.`,
-    )
-  }
+  const knowledgeAfter = summarize(
+    matchedOf(masteryAfter),
+    skills,
+    readinessAdjustments(statsAfter, tstate),
+  )
 
   const systemPrompt = isFast
     ? VANILLA_SYSTEM
@@ -874,178 +1180,269 @@ export async function POST(req: Request) {
         objective: resolvedObjective,
         awaitingAnswer,
         extras,
-        languageDirective: responseLanguage
-          ? languageDirectivePrompt(responseLanguage)
-          : null,
+        languageDirective: responseLanguage ? languageDirectivePrompt(responseLanguage) : null,
+        phaseInstructionOverride: phaseOverride,
       })
   mark("prompt_build")
 
-  const modelMessages = await convertToModelMessages(messages)
+  // Material grande vai como TRECHOS RELEVANTES ao alvo deste turno, não
+  // como PDF cru (que o modelo não lia) nem como livro inteiro (caro e lento).
+  const passageTerms = [
+    resolvedObjective ?? "",
+    target?.skill ?? "",
+    lastUserText,
+    ...skills,
+    ...(materialAnalysis?.concepts ?? []),
+  ]
+  const modelMessages = await convertToModelMessages(
+    withMaterialAsText(messages, materialTexts, "passages", passageTerms),
+  )
   mark("convert_messages")
 
-  // ───────────────────────────────────────────────────────────────────
-  // DIAGNÓSTICO ESTRUTURAL — o blocker da entrega anterior.
-  //
-  // Nesta fase o modelo NÃO escreve texto livre. Ele preenche um schema que
-  // não tem campo para explicação, definição, gabarito ou feedback (ver
-  // lib/adaptive/diagnostic.ts), e o SERVIDOR monta o que chega ao aluno.
-  // Pré-ensino não é mais uma questão de o modelo obedecer: não há onde
-  // escrever uma aula.
-  // ───────────────────────────────────────────────────────────────────
-  if (!isFast && decision.phase === "diagnostic" && resolvedObjective) {
-    // Aluno respondeu só "sim"/"vamos": a questão anterior continua de pé.
-    // Reapresenta a MESMA, sem chamar o modelo — o alvo da medição não pode
-    // mudar no meio, e o turno fica instantâneo.
-    if (awaitingAnswer) {
-      const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")
-      const prevText =
-        lastAssistant?.parts
-          .filter((p): p is { type: "text"; text: string } => p.type === "text")
-          .map((p) => p.text)
-          .join("\n")
-          .trim() ?? ""
-      const repeated = repeatPendingQuestion(prevText, responseLanguage)
-      if (repeated) {
-        mark("repeat_pending_question")
-        const stream = createUIMessageStream({
-          execute: async ({ writer }) => {
-            const id = "diag-repeat"
-            writer.write({ type: "text-start", id })
-            writer.write({ type: "text-delta", id, delta: repeated })
-            writer.write({ type: "text-end", id })
-            // A questão continua pendente — mantém o estado, senão a
-            // resposta do próximo turno não tem o que avaliar.
-            await persistThreadState(pendingQuestion)
-          },
-        })
-        const r = createUIMessageStreamResponse({ stream })
-        if (threadId) r.headers.set("x-thread-id", threadId)
-        r.headers.set("x-atenis-phase", "diagnostic-repeat")
-        r.headers.set(
-          "Server-Timing",
-          [
-            ...marks.map(([n, d]) => `${n};dur=${d.toFixed(1)}`),
-            `total_before_stream;dur=${(performance.now() - t0).toFixed(1)}`,
-          ].join(", "),
-        )
-        return r
-      }
-    }
+  // ── PERSISTÊNCIA DO ESTADO ────────────────────────────────────────────
+  /**
+   * Grava o estado pedagógico + a próxima questão pendente. Awaited DENTRO
+   * do stream: promise solta morre quando o handler serverless retorna.
+   */
+  const persistThreadState = async (nextPending: ThreadState["pending"]) => {
+    if (!threadId || isFast) return
+    await saveThreadState(
+      threadId,
+      userId,
+      { ...tstate, objective: resolvedObjective, pending: nextPending },
+      threadStateRow.rowId,
+    )
+  }
 
-    // STREAM EM DUAS PARTES.
-    //
-    // A abertura é escrita pelo SERVIDOR e sai imediatamente; a questão vai
-    // atrás, quando o objeto fecha. Sem isso o aluno encarava ~1,4 s de tela
-    // parada, porque generateObject não transmite token a token. A garantia
-    // estrutural não muda: o que o modelo devolve continua sendo só campos.
-    // Se o aluno acabou de responder, a abertura é o RECONHECIMENTO do
-    // veredito — não "antes de explicar qualquer coisa" outra vez. Sem isto
-    // ele respondia e recebia só mais uma pergunta, sem saber como tinha ido.
-    const opener = verdictForPrompt
-      ? verdictAcknowledgement(
-          verdictForPrompt as "correct" | "partial" | "incorrect",
-          responseLanguage,
-        )
-      : diagnosticOpener(responseLanguage)
-    const stream = createUIMessageStream({
-      execute: async ({ writer }) => {
-        const id = "diag-1"
-        writer.write({ type: "text-start", id })
-        writer.write({ type: "text-delta", id, delta: opener + "\n\n" })
+  const saveAssistant = async (text: string) => {
+    if (!threadId || !userId || !text) return
+    await persistenceTask
+    await supabase
+      .from("chat_messages")
+      .insert({
+        thread_id: threadId,
+        user_id: userId,
+        role: "assistant",
+        parts: [{ type: "text", text }],
+      })
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+  }
 
-        const diag = await generateDiagnostic({
-          model: openai("gpt-4o-mini"),
-          objective: resolvedObjective,
-          gradeLabel: gradeLevel ? GRADE_LABELS[gradeLevel] ?? gradeLevel : "Ensino Médio",
-          language: responseLanguage,
-          skipSkills: knowledge.mastered.map((sk) => sk.skill),
-          materialSummary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
-          excerpts: materialAnalysis?.excerpts ?? [],
-          // Questão que acabou de ser avaliada: não repita. Medido — o aluno
-          // respondia, recebia o veredito e levava a MESMA pergunta de volta.
-          avoidQuestion: verdictForPrompt ? pending?.question ?? null : null,
-          // Com o material modelado E com trechos literais em mãos, a questão
-          // não precisa do PDF inteiro: reenviá-lo era o custo dominante de
-          // latência. Mas sem trechos não há de onde ancorar — aí o PDF vai,
-          // senão a pergunta sai genérica (medido em produção).
-          messages:
-            materialAnalysis && materialAnalysis.excerpts.length > 0
-              ? stripFileParts(modelMessages)
-              : modelMessages,
-        })
+  const writeText = (
+    writer: { write: (chunk: UIMessageChunk) => void },
+    id: string,
+    text: string,
+  ) => {
+    writer.write({ type: "text-start", id })
+    writer.write({ type: "text-delta", id, delta: text })
+    writer.write({ type: "text-end", id })
+  }
 
-        if (!diag.ok) {
-          console.warn("[atenis] diagnóstico estruturado falhou:", diag.error)
-        }
-        // Mesmo falhando duas vezes, este turno NÃO vira texto livre: o
-        // servidor monta a pergunta. Era por aí que a aula voltava.
-        // `question` perdeu o `min(10)` (que fazia a validação estourar e
-        // derrubava o turno inteiro no fallback). A checagem de vazio passa
-        // a ser aqui: schema permissivo, guarda explícita.
-        const usable =
-          diag.ok && diag.question && diag.question.question.trim().length >= 10
-        const body = usable
-          ? renderDiagnosticBody(diag.question!, materialAnalysis?.excerpts ?? [])
-          : fallbackDiagnosticBody(resolvedObjective, responseLanguage)
-
-        writer.write({ type: "text-delta", id, delta: body })
-        writer.write({ type: "text-end", id })
-
-        // GUARDA A QUESTÃO E A HABILIDADE QUE ELA MEDE.
-        //
-        // Sem isto a resposta do próximo turno não pode virar evidência da
-        // habilidade certa — e era aí que o diagnóstico travava em loop.
-        // O corpo guardado é o que o aluno viu, pra que a avaliação julgue
-        // a pergunta real e não uma reconstrução.
-        await persistThreadState({
-          question: body.slice(0, 400),
-          skill: sanitizeLabel(
-            usable && diag.question!.skill ? diag.question!.skill : resolvedObjective,
-          ),
-        })
-
-        if (threadId && userId) {
-          const full = `${opener}\n\n${body}`
-          await persistenceTask
-          await supabase
-            .from("chat_messages")
-            .insert({
-              thread_id: threadId,
-              user_id: userId,
-              role: "assistant",
-              parts: [{ type: "text", text: full }],
-            })
-            .then(() => undefined, () => undefined)
-        }
-      },
-    })
-    mark("diagnostic_stream_start")
-
-    const diagResponse = createUIMessageStreamResponse({ stream })
-    if (threadId) diagResponse.headers.set("x-thread-id", threadId)
-    diagResponse.headers.set("x-atenis-phase", "diagnostic-structured")
-    diagResponse.headers.set(
+  const respond = (stream: ReadableStream<UIMessageChunk>, tag: string): Response => {
+    const r = createUIMessageStreamResponse({ stream, consumeSseStream: consumeStream })
+    if (threadId) r.headers.set("x-thread-id", threadId)
+    // `x-atenis-phase` mantém o formato de sempre (caminho de resposta);
+    // fase e tipo de turno vão em headers próprios.
+    r.headers.set("x-atenis-phase", tag)
+    r.headers.set("x-atenis-state", decision.phase)
+    r.headers.set("x-atenis-turn", turnKind)
+    const attachmentBytes = JSON.stringify(
+      messages.flatMap((m) => m.parts.filter((p) => p.type === "file")),
+    ).length
+    r.headers.set(
       "Server-Timing",
       [
         ...marks.map(([n, d]) => `${n};dur=${d.toFixed(1)}`),
         `total_before_stream;dur=${(performance.now() - t0).toFixed(1)}`,
         `sys_prompt_chars;dur=${systemPrompt.length}`,
+        `attachment_bytes;dur=${attachmentBytes}`,
+        `msg_count;dur=${messages.length}`,
       ].join(", "),
     )
-    return diagResponse
+    return r
+  }
+
+  const prefixText = prefixes.filter(Boolean).join("\n\n")
+
+  /**
+   * Gera o CORPO de uma pergunta diagnóstica (sem a abertura), com todos os
+   * portões do servidor: schema sem campo de aula, definição embutida
+   * (containsDefinition, dentro de generateDiagnostic), citação que não está
+   * no material (abaixo) e repetição da pergunta anterior.
+   */
+  const buildDiagnosticBody = async (args: {
+    targetSkill: string | null
+    excerptsForAnchor: string[]
+    summary: string | null
+    evidenceCount: number
+    avoid: string | null
+    stripPdf: boolean
+  }): Promise<string> => {
+    const genArgs = {
+      model,
+      objective: resolvedObjective ?? "",
+      gradeLabel,
+      language: responseLanguage,
+      skipSkills: knowledgeAfter.mastered.map((sk) => sk.skill),
+      materialSummary: args.summary,
+      excerpts: args.excerptsForAnchor,
+      avoidQuestion: args.avoid,
+      targetSkill: args.targetSkill,
+      questionType: questionTypeFor(args.evidenceCount),
+      messages: args.stripPdf ? stripFileParts(modelMessages) : modelMessages,
+    }
+    let diag = await generateDiagnostic(genArgs)
+    // PERGUNTA CEGA (princípio 18). Pergunta ancorada que nomeia o conceito
+    // entrega a resposta — e, quando o trecho não tem aquilo, afirma uma
+    // premissa falsa. Medido no livro real. Uma nova tentativa com a
+    // correção explícita; persistindo, cai no fallback do servidor.
+    const blindConcepts = [...(materialAnalysis?.concepts ?? []), ...(materialAnalysis?.vocabulary ?? [])]
+    const namesIt = (d: typeof diag) =>
+      d.ok &&
+      d.question != null &&
+      d.question.anchorIndex != null &&
+      namesTargetConcept(
+        d.question.question,
+        blindConcepts,
+        args.excerptsForAnchor[d.question.anchorIndex] ?? "",
+        materialAnalysis?.concepts ?? [],
+      )
+    if (namesIt(diag)) {
+      diag = await generateDiagnostic({
+        ...genArgs,
+        extraRule:
+          "a tentativa anterior disse QUAL conceito está no trecho. Reescreva sem nomear o conceito: pergunte que recurso aparece e peça justificativa.",
+      })
+      if (namesIt(diag)) {
+        // O trecho escolhido é literal e continua bom; o enunciado é que
+        // entregava a resposta. O servidor reescreve o enunciado, cego.
+        console.warn("[atenis] pergunta diagnóstica nomeava o conceito duas vezes — enunciado do servidor")
+        diag = {
+          ...diag,
+          question: {
+            ...diag.question!,
+            question: blindAnchoredQuestion(responseLanguage, questionTypeFor(args.evidenceCount)),
+          },
+        }
+      }
+    }
+    if (!diag.ok) console.warn("[atenis] diagnóstico estruturado falhou:", diag.error)
+    const qtype = questionTypeFor(args.evidenceCount)
+    let usable = diag.ok && diag.question && diag.question.question.trim().length >= 10
+    // PORTÃO DE CITAÇÃO: a pergunta é texto livre e pode citar entre aspas
+    // algo atribuído ao material que não está nele. Pego → pergunta do
+    // servidor, sem citação.
+    if (usable && materialFullText) {
+      const fake = fabricatedQuotes(diag.question!.question, materialFullText)
+      if (fake.length > 0) {
+        console.warn("[atenis] pergunta diagnóstica citava fora do material — fallback", fake.length)
+        usable = false
+      }
+    }
+    let body = usable
+      ? renderDiagnosticBody(diag.question!, args.excerptsForAnchor)
+      : fallbackDiagnosticBody(args.targetSkill ?? resolvedObjective ?? "", responseLanguage, qtype)
+    // Nunca a MESMA pergunta que acabou de ser respondida.
+    if (args.avoid && body.trim() === args.avoid.trim()) {
+      body = fallbackDiagnosticBody(
+        args.targetSkill ?? resolvedObjective ?? "",
+        responseLanguage,
+        qtype === "explanation" ? "application" : "explanation",
+      )
+    }
+    return body
   }
 
   // ───────────────────────────────────────────────────────────────────
-  // MODELAGEM DO ESCOPO — também estruturada.
+  // CAMINHO 1 — DIAGNÓSTICO ESTRUTURAL.
   //
-  // Este turno é SÍNCRONO de propósito. Em background, a análise competia com
-  // a resposta e nem sempre salvava antes do turno seguinte: o diagnóstico
-  // seguinte ficava sem trechos literais e perdia a ancoragem no material
-  // (medido: 6/10). Pagando o custo uma vez aqui, todos os turnos seguintes
-  // ficam mais baratos — não precisam mais reenviar o PDF.
+  // O modelo NÃO escreve texto livre: preenche um schema sem campo para
+  // explicação, definição, gabarito ou feedback, e o SERVIDOR monta o que
+  // chega ao aluno. Pré-ensino não é questão de obediência: não há onde
+  // escrever uma aula. A pergunta ainda passa pelo portão
+  // `containsDefinition` (definição embutida na própria pergunta).
+  // ───────────────────────────────────────────────────────────────────
+  if (!isFast && decision.phase === "diagnostic" && resolvedObjective && !forceFreeText) {
+    // A questão anterior continua de pé: reapresenta a MESMA, sem modelo.
+    // Fonte: a questão guardada no estado; se o estado não tiver sido salvo
+    // (thread antiga, falha de escrita), a última fala do tutor — senão o
+    // aluno levaria uma pergunta NOVA por ter dito "sim".
+    const lastAssistantText =
+      [...messages]
+        .reverse()
+        .find((m) => m.role === "assistant")
+        ?.parts.filter((p): p is { type: "text"; text: string } => p.type === "text")
+        .map((p) => p.text)
+        .join("\n")
+        .trim() ?? ""
+    const pendingText = pending?.question || lastAssistantText
+    if (awaitingAnswer && pendingText) {
+      const repeated = repeatPendingQuestion(pendingText, responseLanguage)
+      if (repeated) {
+        mark("repeat_pending_question")
+        const full = prefixText ? `${prefixText}\n\n${repeated}` : repeated
+        const stream = createUIMessageStream({
+          execute: async ({ writer }) => {
+            writeText(writer, "diag-repeat", full)
+            await persistThreadState(pending)
+            await saveAssistant(full)
+          },
+        })
+        return respond(stream, "diagnostic-repeat")
+      }
+    }
+
+    // Abertura escrita pelo SERVIDOR, enviada antes de o objeto fechar:
+    // generateObject não transmite token a token.
+    const ack = lastVerdicts.length === 1 ? overallVerdict(lastVerdicts) : null
+    const opener = ack ? verdictAcknowledgement(ack, responseLanguage) : diagnosticOpener(responseLanguage)
+    const head = prefixText ? `${prefixText}\n\n${opener}` : opener
+    const stream = createUIMessageStream({
+      execute: async ({ writer }) => {
+        const id = "diag-1"
+        writer.write({ type: "text-start", id })
+        writer.write({ type: "text-delta", id, delta: head + "\n\n" })
+
+        // ÂNCORAS: trechos verificados da análise + frases do texto REAL
+        // relevantes ao alvo deste turno. Tudo literal por construção — a
+        // pergunta ancorada não depende de a análise ter acertado os trechos.
+        const anchors = materialFullText
+          ? quoteBank(excerpts, relevantPassages(materialFullText, passageTerms), 14)
+          : excerpts
+        const body = await buildDiagnosticBody({
+          targetSkill: target?.skill ?? null,
+          excerptsForAnchor: anchors,
+          summary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
+          evidenceCount: knowledgeAfter.evidenceCount,
+          avoid: pending?.question ?? null,
+          // Com trechos literais em mãos, não reenvia o PDF.
+          stripPdf: anchors.length > 0,
+        })
+        writer.write({ type: "text-delta", id, delta: body })
+        writer.write({ type: "text-end", id })
+
+        await persistThreadState({
+          question: body,
+          skill: target?.skill ?? sanitizeLabel(resolvedObjective),
+          skillIndex: target?.index ?? null,
+          kind: "diagnostic",
+        })
+        await saveAssistant(`${head}\n\n${body}`)
+      },
+    })
+    mark("diagnostic_stream_start")
+    return respond(stream, "diagnostic-structured")
+  }
+
+  // ───────────────────────────────────────────────────────────────────
+  // CAMINHO 2 — MODELAGEM DO ESCOPO A PARTIR DO MATERIAL.
   //
-  // A resposta é montada pelo servidor a partir do objeto, como no
-  // diagnóstico: sem texto livre, sem como virar aula.
+  // SÍNCRONO de propósito: em background a análise competia com a resposta
+  // e nem sempre salvava antes do turno seguinte (medido: 6/10). Pagando o
+  // custo uma vez aqui, os turnos seguintes não reenviam o PDF.
   // ───────────────────────────────────────────────────────────────────
   if (!isFast && decision.phase === "material_analysis" && threadId && !materialAnalysis) {
     const opener = materialScopeOpener(responseLanguage)
@@ -1053,210 +1450,321 @@ export async function POST(req: Request) {
       execute: async ({ writer }) => {
         const id = "scope-1"
         writer.write({ type: "text-start", id })
-        // Ler um PDF inteiro leva segundos. A abertura sai primeiro pra não
-        // deixar o aluno encarando tela parada logo depois de anexar.
         writer.write({ type: "text-delta", id, delta: opener + "\n\n" })
 
-        const analysis = await analyzeMaterial({
-          model: openai("gpt-4o-mini"),
-          messages: modelMessages,
+        const analysisMessages = await convertToModelMessages(
+          withMaterialAsText(messages, materialTexts, "full"),
+        )
+        const raw = await analyzeMaterial({
+          model,
+          messages: analysisMessages,
           objective: resolvedObjective,
-          gradeLabel: gradeLevel ? GRADE_LABELS[gradeLevel] ?? gradeLevel : "Ensino Médio",
+          gradeLabel,
         })
-
-        // AWAIT, não fire-and-forget.
-        //
-        // Em serverless o processo pode ser congelado assim que o handler
-        // devolve, e uma promise solta morre com ele. Medido em produção: o
-        // cache do material não persistia, o turno seguinte ficava sem
-        // trechos literais e a questão perdia a ancoragem (4/10 em produção
-        // contra 10/10 local, que é onde o processo continua vivo).
-        if (analysis) {
-          await saveMaterialAnalysis(threadId, userId, analysis)
+        mark("analyze_material")
+        // Análise sem conteúdo NENHUM é falha, não escopo: antes isso virava
+        // "Dei uma olhada no seu material. Ele cobre:" seguido de nada.
+        let analysis =
+          raw && ((raw.concepts?.length ?? 0) > 0 || (raw.skills?.length ?? 0) > 0) ? raw : null
+        // TRECHOS SÓ LITERAIS. O modelo às vezes parafraseia o que deveria
+        // copiar; a âncora é exibida como citação, então paráfrase aqui seria
+        // citação inventada. Quando há texto extraído, só sobrevive o que
+        // está nele.
+        if (analysis && materialFullText) {
+          analysis = { ...analysis, excerpts: verifyExcerpts(analysis.excerpts ?? [], materialFullText) }
         }
-        // O OBJETIVO DA SESSÃO SAI DO MATERIAL, não da frase do aluno.
-        //
-        // No caso real o aluno escreveu "tenho prova disso semana que vem,
-        // me ajuda a estudar" — nenhum assunto nomeado. O objetivo virava a
-        // frase inteira, nenhum tópico de evidência casava com ela e o aluno
-        // ficava preso em perguntas. Quem sabe o assunto é o material.
-        if (threadId) {
-          await saveThreadState(
-            threadId,
-            userId,
-            {
-              objective: analysis?.topic
-                ? sanitizeLabel(analysis.topic, 100)
-                : resolvedObjective,
-              pending: pendingQuestion,
-            },
-            threadStateRow.rowId,
-          )
+        // AWAIT, não fire-and-forget (serverless congela o processo).
+        if (analysis) await saveMaterialAnalysis(threadId, userId, analysis)
+
+        // O OBJETIVO e as HABILIDADES saem do MATERIAL, não da frase do aluno
+        // (princípio 1). "Tenho prova disso, me ajuda" não nomeia assunto.
+        let fromMaterial = analysis ? canonicalize(analysis.skills ?? []) : []
+        // O aluno JÁ disse o que cai (respondeu antes de a análise existir):
+        // aplica o recorte agora e não pergunta de novo.
+        const scopeKnown = !!tstate.scopeNote
+        if (analysis && scopeKnown && fromMaterial.length > 0) {
+          fromMaterial = await applyScopeAnswer({
+            model,
+            answer: tstate.scopeNote!,
+            skills: fromMaterial,
+            concepts: analysis.concepts ?? [],
+          })
+        }
+        tstate = {
+          ...tstate,
+          skills: fromMaterial.length > 0 ? fromMaterial : tstate.skills,
+          skillsFromMaterial: fromMaterial.length > 0 || tstate.skillsFromMaterial,
+        }
+        const objectiveNow = analysis?.topic ? sanitizeLabel(analysis.topic, 100) : resolvedObjective
+
+        // RESPOSTA, montada pelo servidor:
+        //  • análise ok, recorte desconhecido → o que o material cobre + a
+        //    pergunta de recorte (fica PENDENTE e vira foco no turno seguinte);
+        //  • análise ok, recorte já dito → o que cobre + a PRIMEIRA questão
+        //    diagnóstica, já no que cai (sem perguntar de novo);
+        //  • análise falhou → honesto, sem "não consegui ler o arquivo" (o
+        //    texto FOI lido; isso empurrava o aluno a reenviar), e a pergunta
+        //    de recorte fica pendente do mesmo jeito.
+        let body: string
+        let nextPending: ThreadState["pending"]
+        if (analysis && scopeKnown) {
+          const first = tstate.skills[0] ?? null
+          const q = await buildDiagnosticBody({
+            targetSkill: first,
+            excerptsForAnchor: quoteBank(
+              analysis.excerpts ?? [],
+              relevantPassages(materialFullText, [first ?? "", ...(analysis.concepts ?? [])]),
+              14,
+            ),
+            summary: materialSummaryPrompt(analysis),
+            evidenceCount: 0,
+            avoid: null,
+            stripPdf: true,
+          })
+          body = `${renderMaterialScopeBody({ ...analysis, scopingQuestion: "" }, responseLanguage).trim()}\n\n${diagnosticOpener(responseLanguage)}\n\n${q}`
+          nextPending = { question: q, skill: first ?? "", skillIndex: first ? 0 : null, kind: "diagnostic" }
+        } else if (analysis) {
+          body = renderMaterialScopeBody(analysis, responseLanguage)
+          nextPending = analysis.scopingQuestion?.trim()
+            ? { question: analysis.scopingQuestion.trim(), skill: "", skillIndex: null, kind: "scope" }
+            : tstate.pending
+        } else {
+          body = scopeFallbackBody(responseLanguage)
+          nextPending = { question: body, skill: "", skillIndex: null, kind: "scope" }
         }
 
-        const body = analysis
-          ? renderMaterialScopeBody(analysis, responseLanguage)
-          : scopeFallbackBody(responseLanguage)
+        await saveThreadState(
+          threadId,
+          userId,
+          { ...tstate, objective: objectiveNow, pending: nextPending },
+          threadStateRow.rowId,
+        )
         writer.write({ type: "text-delta", id, delta: body })
         writer.write({ type: "text-end", id })
-        if (userId) {
-          const full = `${opener}\n\n${body}`
-          await persistenceTask
-          await supabase
-            .from("chat_messages")
-            .insert({
-              thread_id: threadId,
-              user_id: userId,
-              role: "assistant",
-              parts: [{ type: "text", text: full }],
-            })
-            .then(() => undefined, () => undefined)
-        }
+        await saveAssistant(`${opener}\n\n${body}`)
       },
     })
     mark("material_scope_stream_start")
-
-    const scopeResponse = createUIMessageStreamResponse({ stream })
-    if (threadId) scopeResponse.headers.set("x-thread-id", threadId)
-    scopeResponse.headers.set("x-atenis-phase", "material-scope-structured")
-    scopeResponse.headers.set(
-      "Server-Timing",
-      [
-        ...marks.map(([n, d]) => `${n};dur=${d.toFixed(1)}`),
-        `total_before_stream;dur=${(performance.now() - t0).toFixed(1)}`,
-      ].join(", "),
-    )
-    return scopeResponse
+    return respond(stream, "material-scope-structured")
   }
 
-  // Tool de coleta de domínio (memória acadêmica). Só faz sentido com o aluno
-  // logado e fora do modo fast. A IA chama quando avalia domínio de um tópico;
-  // o resultado alimenta o spaced repetition (topic_mastery) via evidence.ts.
-  const masteryTool = tool({
-    description:
-      "Registra o domínio do aluno num tópico específico, pra alimentar o sistema de revisão espaçada. Chame SEMPRE que o aluno demonstrar que domina (acertou/explicou bem) ou que ainda NÃO domina (errou) um tópico concreto. Não chame em conversa solta ou explicação simples — só quando houve avaliação real de domínio.",
-    inputSchema: recordMasterySchema,
-    execute: async ({ subject: subj, topic, correct }) => {
-      if (!userId) return { ok: false }
+  // ───────────────────────────────────────────────────────────────────
+  // CAMINHO 3 — ENSINO, REMEDIAÇÃO, INTEGRAÇÃO, SIMULADO (texto livre).
+  //
+  // Sem tools: a evidência é do servidor. O modelo recebe a fase e as
+  // diretivas já DECIDIDAS (alvo, nível, tipo do erro, recorrência,
+  // representação) e escreve a explicação.
+  //
+  // VALIDAÇÃO DA RESPOSTA (princípios 13 e 26): se a resposta terminar sem
+  // próxima ação — ou devolvendo a condução ("quer fazer um exercício?") —,
+  // o servidor acrescenta uma atividade de recuperação ativa. A regra "toda
+  // intervenção termina com uma ação" deixa de depender de o modelo lembrar.
+  // ───────────────────────────────────────────────────────────────────
+  type Writer = Parameters<Parameters<typeof createUIMessageStream>[0]["execute"]>[0]["writer"]
 
-      // GUARDA DE EVIDÊNCIA — servidor, não confiança no modelo.
-      //
-      // Evidência é desempenho DEMONSTRADO pelo aluno. "sim", "ok", "entendi",
-      // "acho que entendi" e "não entendi" não são respostas acadêmicas: não
-      // provam domínio nem falta dele. O modelo ocasionalmente chamava a tool
-      // nesses turnos e a prontidão subia sem o aluno ter feito nada — que é
-      // exatamente o que a regra "readiness só sobe com evidência" proíbe.
-      //
-      // Aqui a chamada é recusada antes de tocar o banco.
-      if (awaitingAnswer || studentConfused) {
-        return {
-          ok: false,
-          reason:
-            "A última mensagem do aluno foi continuidade ou confusão, não uma resposta avaliável. Faça a pergunta e espere a resposta antes de registrar domínio.",
+  /**
+   * Texto livre com todas as verificações do servidor. `lead` é o que JÁ
+   * foi escrito no stream antes (prefixo, abertura) — entra no que é salvo,
+   * mas não é reescrito.
+   */
+  const runFreeText = async (writer: Writer, lead: string) => {
+    const result = streamText({
+      model,
+      system: systemPrompt,
+      messages: modelMessages,
+      abortSignal: req.signal,
+    })
+    writer.merge(result.toUIMessageStream({ sendFinish: false }))
+    const text = await result.text
+
+    // CITAÇÃO INVENTADA (princípio 1). O prompt proíbe; o servidor confere.
+    // Trecho entre aspas atribuído ao material que não está no texto real
+    // ganha uma correção explícita, na mesma resposta. Vem ANTES da
+    // atividade: a última coisa que o aluno lê tem de ser a próxima ação.
+    let quoteNote = ""
+    if (!isFast && materialFullText) {
+      const fake = fabricatedQuotes(text, materialFullText)
+      if (fake.length > 0) {
+        quoteNote = fabricatedQuoteNote(fake, responseLanguage)
+        console.warn("[atenis] citação fora do material", JSON.stringify({ n: fake.length, phase: decision.phase }))
+        writeText(writer, "srv-quote-check", "\n\n" + quoteNote)
+      }
+    }
+
+    // ELOGIO A RESPOSTA ERRADA. A evidência diz "errou"; se o texto abriu
+    // com "você acertou", o aluno sai enganado. Corrige na mesma resposta.
+    let praiseNote = ""
+    if (!isFast && praisesWrongAnswer(text, lastVerdicts)) {
+      praiseNote = praiseCorrectionNote(responseLanguage)
+      console.warn("[atenis] texto elogiou resposta julgada errada — correção do servidor")
+      writeText(writer, "srv-praise-check", "\n\n" + praiseNote)
+    }
+
+    const activityRequired = !isFast && isTeachingPhase && turnKind !== "correction_request"
+    let appended = ""
+    if (activityRequired && !endsWithActivity(text)) {
+      appended = fallbackActivity(target?.skill ?? null, responseLanguage)
+      console.warn(
+        "[atenis] resposta sem próxima ação — atividade acrescentada pelo servidor",
+        JSON.stringify({ phase: decision.phase, turnKind, askedPermission: asksPermissionToContinue(text) }),
+      )
+      writeText(writer, "srv-activity", "\n\n" + appended)
+    }
+
+    // TEACH-BACK no nível 3+ (princípio 16): exigência acrescentada ao MESMO
+    // exercício quando o modelo não pediu.
+    let teachBack = ""
+    if (
+      !isFast &&
+      !appended &&
+      decision.phase === "teach_practice" &&
+      !confusionRep &&
+      difficulty >= 3 &&
+      !asksTeachBack(text)
+    ) {
+      teachBack = teachBackAddendum(responseLanguage)
+      writeText(writer, "srv-teach-back", "\n\n" + teachBack)
+    }
+
+    const full = [lead, text, quoteNote, praiseNote, appended, teachBack].filter(Boolean).join("\n\n")
+    // A próxima fala do aluno é julgada contra o FINAL desta resposta, que é
+    // onde fica o exercício. Correção de texto não deixa questão.
+    const nextPending: ThreadState["pending"] =
+      isFast || turnKind === "correction_request"
+        ? null
+        : {
+            question: full.slice(-4000),
+            skill: target?.skill ?? "",
+            skillIndex:
+              decision.phase === "integration" || decision.phase === "simulation"
+                ? null
+                : target?.index ?? null,
+            kind:
+              decision.phase === "simulation"
+                ? "simulation"
+                : studentConfused && pending?.kind === "diagnostic"
+                  ? "diagnostic"
+                  : "exercise",
+          }
+    await persistThreadState(nextPending)
+    await saveAssistant(full)
+  }
+
+  // ───────────────────────────────────────────────────────────────────
+  // CAMINHO 2b — CONFUSÃO: REPRESENTAÇÃO ESTRUTURADA (princípios 9–12).
+  //
+  // Medido no cenário real: pedida a TABELA, o modelo escreveu a mesma
+  // explicação em tópicos; pedida a ANALOGIA, escreveu "passo a passo". Aqui
+  // o modelo preenche os campos da representação que o SERVIDOR escolheu, e
+  // o servidor monta o formato. Incompleta → texto livre no mesmo stream,
+  // com a diretiva e as mesmas verificações. Confusão sobre a PERGUNTA
+  // diagnóstica pendente continua no caminho do diagnóstico (reformular sem
+  // ensinar o que está sendo medido).
+  // ───────────────────────────────────────────────────────────────────
+  if (!isFast && confusionRep && pending?.kind !== "diagnostic") {
+    const rep = confusionRep
+    const stream = createUIMessageStream({
+      originalMessages: messages,
+      execute: async ({ writer }) => {
+        const lead = [prefixText, representationOpener(responseLanguage)].filter(Boolean).join("\n\n")
+        writeText(writer, "rep-lead", lead + "\n\n")
+        const obj = await generateRepresentation({
+          model,
+          id: rep.id,
+          instruction: rep.instruction,
+          skill: target?.skill ?? null,
+          objective: resolvedObjective ?? "",
+          gradeLabel,
+          language: responseLanguage,
+          materialSummary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
+          messages: modelMessages,
+        })
+        mark("representation_structured")
+        let body = obj ? renderRepresentation(rep.id, obj, responseLanguage) : null
+        if (body && materialFullText && fabricatedQuotes(body, materialFullText).length > 0) body = null
+        if (body) {
+          writeText(writer, "rep-body", body)
+          await persistThreadState({
+            question: body.slice(-4000),
+            skill: target?.skill ?? "",
+            skillIndex: target?.index ?? null,
+            kind: "exercise",
+          })
+          await saveAssistant(`${lead}\n\n${body}`)
+          return
         }
-      }
+        console.warn("[atenis] representação estruturada incompleta — texto livre", rep.id)
+        await runFreeText(writer, lead)
+      },
+    })
+    return respond(stream, "representation-structured")
+  }
 
-      try {
-        // Passa por lib/adaptive/evidence.ts em vez de escrever topic_mastery
-        // direto: a 032 tirou o INSERT/UPDATE do role `authenticated`, e a
-        // evidência precisa ficar registrada em learning_events também.
-        //
-        // A chave de idempotência inclui a thread e o índice da mensagem,
-        // então reprocessar o mesmo turno não conta o acerto duas vezes.
-        const evidenceKey = `chat:${threadId ?? "no-thread"}:${messages.length}:${subj}:${topic}`
-        const res = await recordEvidence({
-          userId,
-          subject: subj,
-          topic,
-          correct,
-          // O veredito vem do modelo avaliando a interação, não de comparação
-          // mecânica com gabarito — por isso não é 1.
-          confidence: 0.7,
-          source: "chat",
-          evidenceKey,
-          threadId,
-          detail: "Avaliação do tutor durante a conversa.",
+  // ───────────────────────────────────────────────────────────────────
+  // CAMINHO 3a — SIMULADO ESTRUTURADO (quando há material).
+  //
+  // O simulado em texto livre inventava trechos atribuídos ao livro (medido:
+  // 5 num único simulado). Aqui o modelo escolhe trechos VERIFICADOS por
+  // índice e escreve só os enunciados; o servidor monta. Se não sair um
+  // simulado válido, cai no texto livre — no MESMO stream, com as mesmas
+  // verificações.
+  // ───────────────────────────────────────────────────────────────────
+  if (!isFast && decision.phase === "simulation" && materialFullText) {
+    const opener =
+      responseLanguage === "en"
+        ? "Here's a mock test built from your material."
+        : responseLanguage === "es"
+          ? "Aquí va un simulacro a partir de tu material."
+          : "Montei um simulado a partir do seu material."
+    const stream = createUIMessageStream({
+      originalMessages: messages,
+      execute: async ({ writer }) => {
+        const lead = [prefixText, opener].filter(Boolean).join("\n\n")
+        writeText(writer, "sim-lead", lead + "\n\n")
+        const passages = relevantPassages(materialFullText, passageTerms)
+        const bank = quoteBank(materialAnalysis?.excerpts ?? [], passages)
+        const qs = await generateSimulation({
+          model,
+          objective: resolvedObjective ?? "",
+          gradeLabel,
+          language: responseLanguage,
+          skills,
+          bank,
+          questionStyle: materialAnalysis?.questionStyle ?? null,
+          materialText: materialFullText,
+          concepts: [...(materialAnalysis?.concepts ?? []), ...(materialAnalysis?.vocabulary ?? [])],
+          broadConcepts: materialAnalysis?.concepts ?? [],
         })
-        if (!res.ok) return { ok: false }
-        return { ok: true, box: res.box, recorded: res.recorded }
-      } catch {
-        return { ok: false }
-      }
-    },
-  })
+        mark("simulation_structured")
+        if (qs) {
+          const body = renderSimulation(qs, bank, responseLanguage)
+          writeText(writer, "sim-body", body)
+          await persistThreadState({ question: body.slice(-4000), skill: "", skillIndex: null, kind: "simulation" })
+          await saveAssistant(`${lead}\n\n${body}`)
+          return
+        }
+        console.warn("[atenis] simulado estruturado sem questões válidas — texto livre")
+        await runFreeText(writer, lead)
+      },
+    })
+    return respond(stream, "simulation-structured")
+  }
 
-  const result = streamText({
-    model: openai("gpt-4o-mini"),
-    // record_mastery alimenta a memória acadêmica (só com aluno logado
-    // e fora do modo vanilla/fast). No modo fast ou sem usuário, nenhum
-    // tool é exposto ao modelo.
-    tools: isFast || !userId ? undefined : { record_mastery: masteryTool },
-    // stopWhen só surte efeito quando há tools disponíveis; deixado
-    // aqui pra manter o comportamento multi-step quando o modelo chama
-    // record_mastery e continua a resposta no mesmo turno.
-    stopWhen: stepCountIs(4),
-    system: systemPrompt,
-    messages: modelMessages,
-    abortSignal: req.signal,
-    onFinish: async ({ response }) => {
-      // Espera a persistência disparada antes do stream. Em serverless o
-      // processo pode ser congelado assim que a resposta fecha, então o
-      // await tem que acontecer aqui — não antes, que era o custo em latência.
-      await persistenceTask
-      // Objetivo fixo na thread. Sem isto, o turno seguinte rederiva o
-      // objetivo da última fala do aluno e o escopo é sequestrado — o
-      // colapso pedagógico medido no fluxo real.
-      await persistThreadState(pendingQuestion)
-      // Persiste a resposta do assistente quando o stream termina (ou aborta
-      // limpo). Se for abort/erro, response.messages ainda chega — salvamos
-      // o que veio. Falhas aqui não devem quebrar a resposta pro usuário.
-      if (!userId || !threadId) return
-      try {
-        const assistantMsg = response.messages.find((m) => m.role === "assistant")
-        if (!assistantMsg) return
-        // Converte ResponseMessage.content (array de partes do modelo) pro
-        // formato UI parts (text-only — outras partes ficam como objeto).
-        const parts = Array.isArray(assistantMsg.content)
-          ? assistantMsg.content
-              .filter((p) => p.type === "text")
-              .map((p) => ({ type: "text", text: (p as { text: string }).text }))
-          : []
-        if (parts.length === 0) return
-        await supabase.from("chat_messages").insert({
-          thread_id: threadId,
-          user_id: userId,
-          role: "assistant",
-          parts,
-        })
-      } catch {
-        // silencioso — perda de log de uma mensagem não pode quebrar o chat
-      }
-    },
-  })
-
-  const response = result.toUIMessageStreamResponse({
+  // ───────────────────────────────────────────────────────────────────
+  // CAMINHO 3b — ENSINO, REMEDIAÇÃO, INTEGRAÇÃO, SIMULADO sem material.
+  //
+  // Sem tools: a evidência é do servidor. O modelo recebe a fase e as
+  // diretivas já DECIDIDAS (alvo, nível, tipo do erro, recorrência,
+  // representação) e escreve a explicação. VALIDAÇÃO DA RESPOSTA
+  // (princípios 1, 13 e 26) em runFreeText.
+  // ───────────────────────────────────────────────────────────────────
+  const stream = createUIMessageStream({
     originalMessages: messages,
-    consumeSseStream: consumeStream,
+    execute: async ({ writer }) => {
+      if (prefixText) writeText(writer, "srv-prefix", prefixText + "\n\n")
+      await runFreeText(writer, prefixText)
+    },
   })
   mark("stream_start")
-
-  // Tamanhos entram como métricas de duração zero só pra viajarem no mesmo
-  // header; o nome diz a unidade.
-  const attachmentBytes = JSON.stringify(
-    messages.flatMap((m) => m.parts.filter((p) => p.type === "file")),
-  ).length
-  response.headers.set(
-    "Server-Timing",
-    [
-      ...marks.map(([n, d]) => `${n};dur=${d.toFixed(1)}`),
-      `total_before_stream;dur=${(performance.now() - t0).toFixed(1)}`,
-      `sys_prompt_chars;dur=${systemPrompt.length}`,
-      `attachment_bytes;dur=${attachmentBytes}`,
-      `msg_count;dur=${messages.length}`,
-    ].join(", "),
-  )
-  // Devolve o threadId pro cliente saber em qual thread está, e poder
-  // adicionar à URL / sidebar sem precisar de outra request.
-  if (threadId) response.headers.set("x-thread-id", threadId)
-  return response
+  return respond(stream, "free-text")
 }

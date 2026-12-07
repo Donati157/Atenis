@@ -196,3 +196,88 @@ async function readMastery(
     .maybeSingle()
   return (data as MasteryRowRaw | null) ?? null
 }
+
+/**
+ * REVISA uma evidência já gravada e RECONSTRÓI o domínio do tópico.
+ *
+ * Princípio 7 (autocorreção): quando o tutor errou a correção, o veredito tem
+ * de ser corrigido, a prontidão recalculada e o que o aluno já demonstrou
+ * preservado. "Desfazer" uma caixa Leitner não é possível — a caixa depende
+ * da ORDEM de todos os acertos e erros. Então o domínio é RECONSTRUÍDO:
+ * marca a evidência corrigida e reaplica o histórico inteiro do tópico, em
+ * ordem cronológica, a partir do zero. O resultado é exatamente o que teria
+ * sido se o tutor tivesse acertado da primeira vez.
+ *
+ * Nunca penaliza o aluno: só é chamada quando a reavaliação MELHOROU o
+ * veredito (quem decide isso é o chamador).
+ */
+export async function reviseEvidence(input: {
+  userId: string
+  evidenceKey: string
+  subject: string
+  topic: string
+  correct: boolean
+  detail?: string
+}): Promise<{ ok: boolean; box: number | null; error?: string }> {
+  const sb = getServiceClient()
+  if (!sb) return { ok: false, box: null, error: "service_role_not_configured" }
+
+  const { error: updError } = await sb
+    .from("learning_events")
+    .update({
+      correct: input.correct,
+      score: input.correct ? 1 : 0,
+    })
+    .eq("user_id", input.userId)
+    .eq("kind", "exercise_answer")
+    .filter("metadata->>evidence_key", "eq", input.evidenceKey)
+  if (updError) return { ok: false, box: null, error: updError.message }
+
+  return rebuildMastery(sb, input.userId, input.subject, input.topic)
+}
+
+async function rebuildMastery(
+  sb: NonNullable<ReturnType<typeof getServiceClient>>,
+  userId: string,
+  subject: string,
+  topic: string,
+): Promise<{ ok: boolean; box: number | null; error?: string }> {
+  const { data, error } = await sb
+    .from("learning_events")
+    .select("correct, created_at")
+    .eq("user_id", userId)
+    .eq("kind", "exercise_answer")
+    .eq("subject", subject)
+    .eq("topic", topic)
+    .order("created_at", { ascending: true })
+    .limit(500)
+  if (error) return { ok: false, box: null, error: error.message }
+
+  let state: ReturnType<typeof applyAttempt> | null = null
+  for (const ev of (data ?? []) as Array<{ correct: boolean | null; created_at: string }>) {
+    if (ev.correct === null) continue
+    state = applyAttempt(
+      state ? { box: state.box, timesSeen: state.timesSeen, timesCorrect: state.timesCorrect } : null,
+      ev.correct,
+      new Date(ev.created_at),
+    )
+  }
+  if (!state) return { ok: true, box: null }
+
+  const { error: upsertError } = await sb.from("topic_mastery").upsert(
+    {
+      user_id: userId,
+      subject,
+      topic,
+      box: state.box,
+      times_seen: state.timesSeen,
+      times_correct: state.timesCorrect,
+      last_seen: state.lastSeen.toISOString(),
+      next_review: state.nextReview.toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "user_id,subject,topic" },
+  )
+  if (upsertError) return { ok: false, box: null, error: upsertError.message }
+  return { ok: true, box: state.box }
+}

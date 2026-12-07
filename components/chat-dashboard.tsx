@@ -13,11 +13,8 @@ import { ENEMCorrector } from "@/components/enem/enem-corrector"
 import { createClient } from "@/lib/supabase/client"
 import { isSuperAdmin } from "@/lib/super-admin"
 import {
-  SUBJECTS,
   EXAM_PREPS,
   CORRECTORS,
-  SUB_SUBJECTS,
-  isUpperSecondary,
   type SubjectId,
   type ExamPrepId,
   type CorrectorId,
@@ -33,18 +30,18 @@ import {
   CheckSquare,
   Users,
   Shield,
-  TrendingUp,
-  Calendar,
   HelpCircle,
   Briefcase,
   BookOpen,
   Compass,
   MessageSquare,
   Trash2,
-  Brain,
+  Target,
+  GraduationCap,
+  ChevronDown,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { sidebarNav } from "@/lib/navigation/sidebar"
+import { roleLabel as roleLabelFor, sidebarNav } from "@/lib/navigation/sidebar"
 
 // "atenis" é o Método Atenis — o produto. "fast" (resposta direta, sem
 // persona) segue suportado no backend mas não aparece na UI.
@@ -62,22 +59,6 @@ interface ChatDashboardProps {
     grade_level: string | null
     role?: string | null
   } | null
-}
-
-const GRADE_LABELS: Record<string, string> = {
-  "6th_grade": "6º ano",
-  "7th_grade": "7º ano",
-  "8th_grade": "8º ano",
-  "9th_grade": "9º ano",
-  "10th_grade": "10º ano",
-  "11th_grade": "11º ano",
-  "12th_grade": "12º ano",
-}
-
-const ROLE_LABELS: Record<string, string> = {
-  student: "Estudante",
-  professor: "Professor",
-  admin: "Admin",
 }
 
 export function ChatDashboard({ user, profile }: ChatDashboardProps) {
@@ -103,11 +84,16 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
   const [seedPrompt, setSeedPrompt] = useState<string | null>(null)
   // Sempre Método Atenis. Não há mais seletor de modo.
   const mode: ChatMode = "atenis"
+  // Cada conversa vem com o OBJETIVO de estudo associado (ver /api/threads).
   const [threads, setThreads] = useState<
-    Array<{ id: string; title: string; subject: string | null; exam_prep: string | null; updated_at: string }>
-  >([])
-  const [dueTopics, setDueTopics] = useState<
-    Array<{ id: string; subject: string; topic: string; mastery: number }>
+    Array<{
+      id: string
+      title: string
+      subject: string | null
+      exam_prep: string | null
+      updated_at: string
+      objective?: string | null
+    }>
   >([])
 
   // Carrega lista de threads do usuário pra mostrar na sidebar.
@@ -122,22 +108,9 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
     }
   }, [])
 
-  // Carrega tópicos vencidos pra revisão (memória acadêmica / spaced rep).
-  const refreshDueTopics = useCallback(async () => {
-    try {
-      const res = await fetch("/api/mastery?due=1")
-      if (!res.ok) return
-      const json = (await res.json()) as { topics: typeof dueTopics }
-      setDueTopics(json.topics ?? [])
-    } catch {
-      // silencioso
-    }
-  }, [])
-
   useEffect(() => {
     refreshThreads()
-    refreshDueTopics()
-  }, [refreshThreads, refreshDueTopics])
+  }, [refreshThreads])
 
   const handleThreadCreated = useCallback(
     (id: string) => {
@@ -149,15 +122,6 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
 
   const openThread = useCallback((id: string) => {
     setThreadId(id)
-    setChatKey(newChatKey())
-    setSidebarOpen(false)
-  }, [])
-
-  // Clicar num tópico de revisão abre uma conversa nova já com o pedido
-  // de revisão pronto pra enviar. seedPrompt é consumido pelo ChatInterface.
-  const reviewTopic = useCallback((subject: string, topic: string) => {
-    setThreadId(null)
-    setSeedPrompt(`Me revisa ${topic} (${subject}) — quero relembrar antes de seguir.`)
     setChatKey(newChatKey())
     setSidebarOpen(false)
   }, [])
@@ -193,11 +157,6 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
   const router = useRouter()
   const pathname = usePathname()
 
-  const canShowNaturalSub =
-    isUpperSecondary(profile?.grade_level) ||
-    profile?.role === "admin" ||
-    profile?.role === "professor"
-
   const goToTutorHome = () => {
     setSubject(null)
     setSubSubject(null)
@@ -214,23 +173,6 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
     await supabase.auth.signOut()
     router.push("/")
     router.refresh()
-  }
-
-  const selectSubject = (id: SubjectId) => {
-    setSubject((cur) => (cur === id ? null : id))
-    setSubSubject(null)
-    setExamPrep(null)
-    setCorrector(null)
-    setThreadId(null)
-    setChatKey(newChatKey())
-    setSidebarOpen(false)
-  }
-
-  const selectSubSubject = (id: SubSubjectId) => {
-    setSubSubject((cur) => (cur === id ? null : id))
-    setThreadId(null)
-    setChatKey(newChatKey())
-    setSidebarOpen(false)
   }
 
   const selectExam = (id: ExamPrepId) => {
@@ -273,9 +215,18 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
     setSidebarOpen(false)
   }
 
-  const displayName = profile?.full_name || user.email || "Estudante"
-  const gradeLabel = profile?.grade_level ? GRADE_LABELS[profile.grade_level] : null
-  const roleLabel = profile?.role ? ROLE_LABELS[profile.role] : null
+  const displayName = profile?.full_name || user.email || ""
+  // Papel e e-mail REAIS da conta autenticada — nada fixo no código.
+  const roleLabel = roleLabelFor(profile?.role, isSuperAdmin(user.id))
+  const [gestaoOpen, setGestaoOpen] = useState(false)
+  useEffect(() => {
+    if (!gestaoOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setGestaoOpen(false)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [gestaoOpen])
   // Visibilidade da sidebar vem de uma funcao pura testavel, nao de
   // booleanos espalhados pelo JSX (ver lib/navigation/sidebar.ts).
   const nav = sidebarNav(profile?.role)
@@ -295,7 +246,7 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
         if (e.dataTransfer.types.includes("Files")) e.preventDefault()
       }}
     >
-      <header className="border-b border-border/50 h-14 flex items-center px-4 shrink-0 bg-background/80 backdrop-blur">
+      <header className="relative z-30 border-b border-border/50 h-14 flex items-center px-4 shrink-0 bg-background/80 backdrop-blur">
         <div className="flex items-center justify-between w-full">
           <div className="flex items-center gap-3">
             <Button
@@ -326,6 +277,96 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
             </button>
           </div>
           <div className="flex items-center gap-1 sm:gap-2">
+            {/* GESTÃO — fora da sidebar de estudo, só para staff. As páginas
+                de gestão não linkam entre si; sem este menu um admin ficaria
+                sem caminho para Professores, Liderança e Admins. As guardas
+                de papel são as mesmas de antes, e cada página continua
+                protegida no servidor. */}
+            {nav.showGestaoMenu && (
+              <div className="relative">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setGestaoOpen((o) => !o)}
+                  aria-expanded={gestaoOpen}
+                  aria-haspopup="menu"
+                  className="gap-1"
+                >
+                  <Shield className="h-4 w-4" />
+                  <span className="hidden sm:inline">Gestão</span>
+                  <ChevronDown className="h-3 w-3 opacity-70" />
+                </Button>
+                {gestaoOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      aria-hidden="true"
+                      onClick={() => setGestaoOpen(false)}
+                    />
+                    <div
+                      role="menu"
+                      className="absolute right-0 mt-2 w-52 z-50 rounded-lg border border-border/60 bg-card shadow-lg p-1"
+                    >
+                      <Link
+                        role="menuitem"
+                        href="/dashboard/students"
+                        onClick={() => setGestaoOpen(false)}
+                        className="text-sm px-3 py-2 rounded-md flex items-center gap-2 hover:bg-secondary/50 text-foreground/85"
+                      >
+                        <Users className="h-4 w-4" />
+                        <span>Alunos</span>
+                      </Link>
+                      {isAdminOrLeader && (
+                        <Link
+                          role="menuitem"
+                          href="/dashboard/teachers"
+                          onClick={() => setGestaoOpen(false)}
+                          className="text-sm px-3 py-2 rounded-md flex items-center gap-2 hover:bg-secondary/50 text-foreground/85"
+                        >
+                          <Briefcase className="h-4 w-4" />
+                          <span>Professores</span>
+                        </Link>
+                      )}
+                      {(profile?.role === "admin" ||
+                        (profile?.role === "leadership" &&
+                          user.id === "aee6d329-a599-4506-88e3-90b3b7f19a72")) && (
+                        <Link
+                          role="menuitem"
+                          href="/dashboard/leaders"
+                          onClick={() => setGestaoOpen(false)}
+                          className="text-sm px-3 py-2 rounded-md flex items-center gap-2 hover:bg-secondary/50 text-foreground/85"
+                        >
+                          <Compass className="h-4 w-4" />
+                          <span>Liderança</span>
+                        </Link>
+                      )}
+                      {profile?.role === "admin" && isSuperAdmin(user.id) && (
+                        <Link
+                          role="menuitem"
+                          href="/dashboard/admins"
+                          onClick={() => setGestaoOpen(false)}
+                          className="text-sm px-3 py-2 rounded-md flex items-center gap-2 hover:bg-secondary/50 text-foreground/85"
+                        >
+                          <Shield className="h-4 w-4" />
+                          <span>Admins</span>
+                        </Link>
+                      )}
+                      {isStaff && (
+                        <Link
+                          role="menuitem"
+                          href="/dashboard/material"
+                          onClick={() => setGestaoOpen(false)}
+                          className="text-sm px-3 py-2 rounded-md flex items-center gap-2 hover:bg-secondary/50 text-foreground/85"
+                        >
+                          <BookOpen className="h-4 w-4" />
+                          <span>Matéria</span>
+                        </Link>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
 
             {/* Ação principal: texto em sm+, só ícone em mobile.
                 Pro aluno é "Novo objetivo" — ele inicia algo que quer
@@ -373,156 +414,34 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
 
         <aside
           className={cn(
-            "fixed md:relative inset-y-0 left-0 top-14 md:top-0 z-50 md:z-0 w-64 bg-card/50 md:bg-transparent border-r border-border/50 transform transition-transform duration-200 ease-in-out",
+            "fixed md:relative inset-y-0 left-0 top-14 md:top-0 z-50 md:z-0 w-72 md:w-64 bg-card md:bg-transparent border-r border-border/50 transform transition-transform duration-200 ease-in-out",
             sidebarOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0",
           )}
+          aria-label="Navegação principal"
         >
+          {/* A sidebar é UMA só, igual para todos os papéis, com exatamente
+              quatro seções nesta ordem: Conversas · Preparação · Correção ·
+              Conta (lib/navigation/sidebar.ts). A conversa é o centro. */}
           <div className="flex flex-col h-full p-4 overflow-y-auto">
-            <Button
-              variant="outline"
-              size="sm"
-              className="sm:hidden mb-4 justify-start"
-              onClick={newChat}
-            >
-              <Plus className="h-4 w-4" />
-              {nav.primaryActionLabel}
-            </Button>
-
-            {nav.showGestao && (
-              <div className="mb-6">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1 flex items-center gap-1.5">
-                  <Shield className="h-3 w-3" />
-                  Gestão
-                </h3>
-                <div className="space-y-1">
-                  <Link
-                    href="/dashboard/students"
-                    className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
-                  >
-                    <Users className="h-4 w-4" />
-                    <span>Alunos</span>
-                  </Link>
-                  {isAdminOrLeader && (
-                    <Link
-                      href="/dashboard/teachers"
-                      className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
-                    >
-                      <Briefcase className="h-4 w-4" />
-                      <span>Professores</span>
-                    </Link>
-                  )}
-                  {(profile?.role === "admin" ||
-                    (profile?.role === "leadership" &&
-                      user.id === "aee6d329-a599-4506-88e3-90b3b7f19a72")) && (
-                    <Link
-                      href="/dashboard/leaders"
-                      className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
-                    >
-                      <Compass className="h-4 w-4" />
-                      <span>Liderança</span>
-                    </Link>
-                  )}
-                  {profile?.role === "admin" && isSuperAdmin(user.id) && (
-                    <Link
-                      href="/dashboard/admins"
-                      className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
-                    >
-                      <Shield className="h-4 w-4" />
-                      <span>Admins</span>
-                    </Link>
-                  )}
-                  {isStaff && (
-                    <Link
-                      href="/dashboard/material"
-                      className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
-                    >
-                      <BookOpen className="h-4 w-4" />
-                      <span>Matéria</span>
-                    </Link>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* "Meu tutor" (Sessão guiada / Trilha / Insights) agora é só
-                pra staff. Pro aluno essa navegação contradizia o produto:
-                a própria conversa JÁ executa o Método Atenis, "Trilha"
-                reforça cronograma e "Insights" não é destino da V1 do aluno.
-                As rotas continuam existindo — só saíram do menu do aluno. */}
-            {nav.showMeuTutor && (
-            <div className="mb-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1">
-                Meu tutor
-              </h3>
-              <div className="space-y-1">
-                <Link
-                  href="/dashboard/estudar"
-                  className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-primary/10 text-foreground/90 border border-primary/25 bg-primary/5"
-                >
-                  <Compass className="h-4 w-4 text-primary" />
-                  <span className="flex-1">Sessão guiada</span>
-                  <span className="text-[10px] uppercase tracking-wide text-primary/80">
-                    novo
-                  </span>
-                </Link>
-                <Link
-                  href="/dashboard/plan"
-                  className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
-                >
-                  <Calendar className="h-4 w-4" />
-                  <span>Trilha de estudos</span>
-                </Link>
-                <Link
-                  href="/dashboard/insights"
-                  className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
-                >
-                  <TrendingUp className="h-4 w-4" />
-                  <span>Insights</span>
-                </Link>
-              </div>
-            </div>
-            )}
-
-            {dueTopics.length > 0 && (
-              <div className="mb-6">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-accent mb-2 px-1 flex items-center gap-1.5">
-                  <Brain className="h-3 w-3" />
-                  Revisar hoje
-                </h3>
-                <div className="space-y-1">
-                  {dueTopics.slice(0, 5).map((t) => (
-                    <button
-                      key={t.id}
-                      onClick={() => reviewTopic(t.subject, t.topic)}
-                      className="w-full text-left px-3 py-2 rounded-lg transition-colors hover:bg-accent/10 group"
-                      title={`Domínio atual: ${t.mastery}% — clique pra revisar`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm text-foreground/90 truncate capitalize">
-                          {t.topic}
-                        </span>
-                        <span className="text-[10px] text-muted-foreground shrink-0">
-                          {t.mastery}%
-                        </span>
-                      </div>
-                      <div className="mt-1 h-1 w-full rounded-full bg-secondary/60 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-accent/70 transition-all"
-                          style={{ width: `${t.mastery}%` }}
-                        />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="mb-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1 flex items-center gap-1.5">
+            {/* ── CONVERSAS ─────────────────────────────────────────── */}
+            <section className="mb-6" aria-labelledby="sb-conversas">
+              <h3
+                id="sb-conversas"
+                className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1 flex items-center gap-1.5"
+              >
                 <MessageSquare className="h-3 w-3" />
                 {nav.threadsLabel}
               </h3>
-              <div className="space-y-1 max-h-64 overflow-y-auto pr-1">
+              <Button
+                variant="outline"
+                size="sm"
+                className="w-full justify-start mb-2"
+                onClick={newChat}
+              >
+                <Plus className="h-4 w-4" />
+                {nav.primaryActionLabel}
+              </Button>
+              <div className="space-y-1 max-h-[40vh] overflow-y-auto pr-1">
                 {threads.length === 0 ? (
                   <p className="text-xs text-muted-foreground/70 px-3 py-2">
                     {nav.threadsEmptyLabel}
@@ -534,7 +453,7 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
                       <div
                         key={t.id}
                         className={cn(
-                          "group flex items-center gap-1 rounded-lg transition-colors",
+                          "group flex items-start gap-1 rounded-lg transition-colors",
                           isActive
                             ? "bg-accent/15 text-accent"
                             : "hover:bg-secondary/50 text-foreground/80",
@@ -542,14 +461,21 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
                       >
                         <button
                           onClick={() => openThread(t.id)}
-                          className="flex-1 text-sm px-3 py-2 text-left truncate min-w-0"
-                          title={t.title}
+                          className="flex-1 text-left px-3 py-2 min-w-0"
+                          title={t.objective ? `${t.title} — ${t.objective}` : t.title}
+                          aria-current={isActive ? "true" : undefined}
                         >
-                          {t.title}
+                          <span className="block text-sm truncate">{t.title}</span>
+                          {t.objective && (
+                            <span className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground truncate">
+                              <Target className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span className="truncate">{t.objective}</span>
+                            </span>
+                          )}
                         </button>
                         <button
                           onClick={() => deleteThread(t.id)}
-                          className="px-2 py-1 text-muted-foreground/60 hover:text-destructive transition-colors"
+                          className="px-2 py-2 text-muted-foreground/60 hover:text-destructive transition-colors"
                           aria-label="Apagar conversa"
                           title="Apagar conversa"
                         >
@@ -560,67 +486,15 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
                   })
                 )}
               </div>
-            </div>
+            </section>
 
-
-            {/* "Matérias" saiu da navegação do ALUNO. O ponto de entrada
-                dele é o OBJETIVO ("tenho uma prova sobre Plano Cartesiano"),
-                não a taxonomia escolar — ele não precisa passar por
-                Matemática → Plano Cartesiano pra começar. A matéria continua
-                existindo como contexto interno (SUBJECTS, subject nos
-                prompts, classificação no banco) e no menu de staff. */}
-            {nav.showMaterias && (
-            <div className="mb-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1">
-                Matérias
-              </h3>
-              <div className="space-y-1">
-                {SUBJECTS.map((s) => {
-                  const isSelected = subject === s.id
-                  const hasSubs = s.id === "natural_science" && canShowNaturalSub
-                  return (
-                    <div key={s.id}>
-                      <button
-                        onClick={() => selectSubject(s.id)}
-                        className={cn(
-                          "w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2",
-                          isSelected
-                            ? "bg-accent/15 text-accent"
-                            : "hover:bg-secondary/50 text-foreground/80",
-                        )}
-                      >
-                        <span>{s.emoji}</span>
-                        <span>{s.label}</span>
-                      </button>
-                      {hasSubs && isSelected && (
-                        <div className="mt-1 ml-3 pl-3 border-l-2 border-accent/30 space-y-0.5">
-                          {SUB_SUBJECTS.natural_science.map((sub) => (
-                            <button
-                              key={sub.id}
-                              onClick={() => selectSubSubject(sub.id)}
-                              className={cn(
-                                "w-full text-xs px-2.5 py-1.5 rounded-md transition-colors text-left flex items-center gap-2",
-                                subSubject === sub.id
-                                  ? "bg-accent/20 text-accent font-medium"
-                                  : "hover:bg-secondary/40 text-foreground/70",
-                              )}
-                            >
-                              <span>{sub.emoji}</span>
-                              <span>{sub.label}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-
-            )}
-
-            <div className="mb-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1">
+            {/* ── PREPARAÇÃO ────────────────────────────────────────── */}
+            <section className="mb-6" aria-labelledby="sb-preparacao">
+              <h3
+                id="sb-preparacao"
+                className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1 flex items-center gap-1.5"
+              >
+                <GraduationCap className="h-3 w-3" />
                 Preparação
               </h3>
               <div className="space-y-1">
@@ -628,6 +502,7 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
                   <button
                     key={e.id}
                     onClick={() => selectExam(e.id)}
+                    aria-pressed={examPrep === e.id}
                     className={cn(
                       "w-full text-sm px-3 py-2 rounded-lg transition-colors text-left",
                       examPrep === e.id
@@ -639,10 +514,14 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
                   </button>
                 ))}
               </div>
-            </div>
+            </section>
 
-            <div className="mb-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1 flex items-center gap-1.5">
+            {/* ── CORREÇÃO ──────────────────────────────────────────── */}
+            <section className="mb-6" aria-labelledby="sb-correcao">
+              <h3
+                id="sb-correcao"
+                className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 px-1 flex items-center gap-1.5"
+              >
                 <CheckSquare className="h-3 w-3" />
                 Correção
               </h3>
@@ -651,6 +530,7 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
                   <button
                     key={c.id}
                     onClick={() => selectCorrector(c.id)}
+                    aria-pressed={corrector === c.id}
                     className={cn(
                       "w-full text-sm px-3 py-2 rounded-lg transition-colors text-left",
                       corrector === c.id
@@ -662,26 +542,40 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
                   </button>
                 ))}
               </div>
-            </div>
+            </section>
 
-            {/* CONTA — plano, ajuda e sair. Entrada discreta: a sidebar não
-                vira vitrine. O estado real da assinatura fica na página, que
-                lê do banco. */}
-            <div className="mt-auto border-t border-border/50 pt-4 space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground px-1">
+            {/* ── CONTA ─────────────────────────────────────────────── */}
+            <section
+              className="mt-auto border-t border-border/50 pt-4 space-y-3"
+              aria-labelledby="sb-conta"
+            >
+              <h3
+                id="sb-conta"
+                className="text-xs font-semibold uppercase tracking-wider text-muted-foreground px-1"
+              >
                 Conta
               </h3>
               <div className="space-y-1">
                 <Link
                   href="/dashboard/plano"
-                  className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
+                  className={cn(
+                    "w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2",
+                    pathname === "/dashboard/plano"
+                      ? "bg-accent/15 text-accent"
+                      : "hover:bg-secondary/50 text-foreground/80",
+                  )}
                 >
                   <CreditCard className="h-4 w-4" />
                   <span>Plano</span>
                 </Link>
                 <Link
                   href="/ajuda"
-                  className="w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2 hover:bg-secondary/50 text-foreground/80"
+                  className={cn(
+                    "w-full text-sm px-3 py-2 rounded-lg transition-colors text-left flex items-center gap-2",
+                    pathname === "/ajuda"
+                      ? "bg-accent/15 text-accent"
+                      : "hover:bg-secondary/50 text-foreground/80",
+                  )}
                 >
                   <HelpCircle className="h-4 w-4" />
                   <span>Ajuda &amp; FAQ</span>
@@ -694,16 +588,20 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
                   <span>Sair</span>
                 </button>
               </div>
-              <div className="text-xs text-muted-foreground space-y-0.5">
+              {/* Identidade: papel e e-mail reais da conta autenticada. */}
+              <div className="px-1 text-xs space-y-0.5" data-testid="sidebar-identity">
                 {roleLabel && (
-                  <p className="font-medium text-foreground/80">
+                  <p className="font-medium text-foreground/85" data-testid="sidebar-role">
                     {roleLabel}
-                    {gradeLabel ? ` · ${gradeLabel}` : ""}
                   </p>
                 )}
-                <p className="truncate">{user.email}</p>
+                {user.email && (
+                  <p className="truncate text-muted-foreground" data-testid="sidebar-email" title={user.email}>
+                    {user.email}
+                  </p>
+                )}
               </div>
-            </div>
+            </section>
           </div>
         </aside>
 
@@ -726,6 +624,7 @@ export function ChatDashboard({ user, profile }: ChatDashboardProps) {
               seedPrompt={seedPrompt}
               mode={mode}
               onThreadCreated={handleThreadCreated}
+              onTurnFinished={refreshThreads}
               userName={profile?.full_name || undefined}
               userEmail={user.email}
               userRole={profile?.role}

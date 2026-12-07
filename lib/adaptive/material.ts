@@ -53,14 +53,14 @@ export const materialAnalysisSchema = z.object({
   /** O que a prova cobre, em 1–2 frases. */
   summary: z.string().max(800).default(""),
   /** CONTEÚDOS: os assuntos. */
-  concepts: z.array(z.string().max(120)).max(14).default([]),
+  concepts: z.array(z.string().max(120)).max(12).default([]),
   /**
    * HABILIDADES: o que o aluno precisa SABER FAZER. É isto que vira unidade
    * de avaliação e de prontidão — não o conteúdo.
    */
   skills: z.array(z.string().max(160)).max(14).default([]),
   /** Vocabulário/termos técnicos que o material usa e a prova vai cobrar. */
-  vocabulary: z.array(z.string().max(80)).max(24).default([]),
+  vocabulary: z.array(z.string().max(80)).max(12).default([]),
   /** Estilo das questões: formato, tamanho, tipo de raciocínio. */
   questionStyle: z.string().max(500).default(""),
   /** Profundidade exigida, em uma frase. */
@@ -72,7 +72,7 @@ export const materialAnalysisSchema = z.object({
    * no material sem reenviar o PDF inteiro ao modelo a cada turno — que era
    * o custo dominante de latência.
    */
-  excerpts: z.array(z.string().max(400)).max(10).default([]),
+  excerpts: z.array(z.string().max(400)).max(6).default([]),
   /**
    * UMA pergunta para fechar o recorte do que cai na prova.
    *
@@ -213,8 +213,10 @@ export async function saveMaterialAnalysis(
       },
       { onConflict: "id" },
     )
+    if (error) console.warn("[atenis] falha ao salvar a análise do material:", error.message)
     return !error
-  } catch {
+  } catch (e) {
+    console.warn("[atenis] falha ao salvar a análise do material:", e instanceof Error ? e.message : String(e))
     return false
   }
 }
@@ -224,6 +226,11 @@ export interface AnalyzeArgs {
   messages: ModelMessage[]
   objective: string | null
   gradeLabel: string
+  /**
+   * Limite por tentativa. A rota tem 30 s em produção; uma análise travada
+   * (medido: 167 s) seria cortada no meio da resposta ao aluno.
+   */
+  timeoutMs?: number
 }
 
 /**
@@ -233,21 +240,26 @@ export interface AnalyzeArgs {
 export async function analyzeMaterial(
   args: AnalyzeArgs,
 ): Promise<MaterialAnalysis | null> {
+  const timeoutMs = args.timeoutMs ?? 22_000
+  const started = Date.now()
   const attempt = async () => {
     const { object } = await generateObject({
       model: args.model,
       schema: materialAnalysisSchema,
+      abortSignal: AbortSignal.timeout(timeoutMs),
       system: `Você analisa o material de estudo anexado por um aluno do ${args.gradeLabel} para modelar o ESCOPO da prova dele.${
         args.objective ? `\n\nObjetivo declarado: ${args.objective}.` : ""
       }
 
 Em "topic", escreva o assunto do material como um RÓTULO CURTO de 2 a 5 palavras, em minúsculas, sem verbo e sem pedido — ex: "figuras de linguagem", "função quadrática", "revolução industrial". É o nome do assunto, não uma frase.
 
+Em "skills": quando o assunto é um CONJUNTO DE CONCEITOS DISTINTOS que a prova pede para reconhecer ou aplicar (figuras de linguagem, tipos de reação, funções, períodos históricos...), liste UMA habilidade POR CONCEITO — ex.: "reconhecer e justificar a metáfora no texto", "reconhecer e justificar a personificação no texto" — e no máximo duas habilidades transversais. É isso que permite saber que o aluno domina um conceito e erra outro.
+
 Separe CONTEÚDO de HABILIDADE:
 - conteúdo = o assunto ("conservação de massa")
 - habilidade = o que ele precisa saber FAZER ("reconhecer que os átomos se conservam apesar da mudança de molécula")
 
-No campo "excerpts", copie de 3 a 6 trechos CURTOS e LITERAIS do material (frases inteiras, exatamente como aparecem) que sirvam para ancorar questões depois. Não parafraseie nesses trechos.
+No campo "excerpts", copie de 3 a 6 trechos CURTOS e LITERAIS do material (uma frase ou duas, exatamente como aparecem, sem corrigir nada) que sirvam para ancorar questões depois. Não parafraseie nesses trechos. Se o objetivo é reconhecer algo NO texto (figuras de linguagem, argumentos, recursos, conceitos aplicados), escolha trechos onde isso de fato OCORRE — não frases quaisquer. Prefira trechos variados, de partes diferentes do material.
 
 Em "scopingQuestion", escreva UMA pergunta curta que ajude a fechar o recorte do que cai na prova (ex: qual dos temas identificados é o foco). Não explique nada nela.
 
@@ -257,10 +269,28 @@ Baseie-se SOMENTE no material anexado. Não acrescente tópicos que ele não cob
     return object
   }
 
+  const isEmpty = (a: MaterialAnalysis) =>
+    (a.concepts?.length ?? 0) === 0 && (a.skills?.length ?? 0) === 0
   try {
-    return await attempt()
+    const first = await attempt()
+    // Objeto VAZIO não é análise (medido: 3 em 10 no livro real). Se a
+    // primeira veio vazia e rápido, vale uma segunda tentativa.
+    if (isEmpty(first) && Date.now() - started < 8_000) {
+      const second = await attempt()
+      return isEmpty(second) ? null : second
+    }
+    return isEmpty(first) ? null : first
   } catch (first) {
-    // Uma segunda tentativa resolve a maior parte das falhas transitórias.
+    // Uma segunda tentativa resolve a maior parte das falhas transitórias —
+    // mas só se ainda houver tempo: estourar o limite da rota é pior que
+    // cair no fallback.
+    if (Date.now() - started > 6_000) {
+      console.warn(
+        "[atenis] análise do material falhou e não há tempo para nova tentativa:",
+        first instanceof Error ? first.message : String(first),
+      )
+      return null
+    }
     try {
       return await attempt()
     } catch (second) {

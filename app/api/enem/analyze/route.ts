@@ -1,7 +1,8 @@
+import { requireUser } from "@/lib/supabase/require-user"
 import { generateObject } from "ai"
 import { openai } from "@ai-sdk/openai"
 import { z } from "zod"
-import { enemCompetencies } from "@/lib/enem-rubric"
+import { enemCompetencies, normalizeEnemAnalysis } from "@/lib/enem-rubric"
 
 export const maxDuration = 60
 
@@ -21,12 +22,18 @@ const analysisSchema = z.object({
       suggestions: z.array(z.string()),
     }),
   ),
+  // Esquema todo obrigatório: é o que a saída ESTRITA exige (ver abaixo).
   strengths: z.array(z.string()),
   improvements: z.array(z.string()),
   revisionExample: z.string(),
 })
 
 export async function POST(req: Request) {
+  // Sem sessão, nada de IA: esta rota ficava aberta à internet e gastava a
+  // OPENAI_API_KEY do Atenis (ver lib/supabase/require-user.ts).
+  const gate = await requireUser()
+  if (gate instanceof Response) return gate
+
   try {
     const { essay, theme, images } = await req.json()
 
@@ -51,6 +58,10 @@ export async function POST(req: Request) {
     const { object } = await generateObject({
       model: openai("gpt-4o-mini"),
       schema: analysisSchema,
+      // Saída estruturada ESTRITA: sem isto o @ai-sdk/openai 2.x só sugere o
+      // esquema (strictJsonSchema=false por padrão). Medido (dez/2026): JSON
+      // quebrado, campos faltando → 500 para o aluno.
+      providerOptions: { openai: { strictJsonSchema: true } },
       messages: [
         {
           role: "system",
@@ -100,8 +111,9 @@ ${essay ? `Redação (texto digitado):\n${essay}` : ""}`,
       ],
     })
 
+    // Soma, nível e notas válidas são do SERVIDOR, não do modelo.
     const analysis = {
-      ...object,
+      ...normalizeEnemAnalysis(object),
       maxScore: 1000,
     }
 

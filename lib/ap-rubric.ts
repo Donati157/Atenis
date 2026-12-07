@@ -700,3 +700,21 @@ export function getScoreBgColor(score: number, max: number): string {
   if (pct >= 40) return "bg-yellow-500/20 border-yellow-500/30"
   return "bg-red-500/20 border-red-500/30"
 }
+
+/**
+ * A soma é do SERVIDOR. O prompt pedia "totalScore MUST equal the sum" e a
+ * rota confiava; na correção ENEM medimos o modelo errando essa soma
+ * (520 para 620). Aqui cada critério fica entre 0 e o máximo da rubrica e o
+ * total é a soma real.
+ */
+export function normalizeApAnalysis<T extends { criteria: Array<{ id: string; pointsAwarded: number }> }>(
+  a: T,
+  rubric: APRubric,
+): T & { totalScore: number } {
+  const criteria = a.criteria.map((c) => {
+    const max = rubric.criteria.find((r) => r.id === c.id)?.maxPoints
+    const p = Number.isFinite(c.pointsAwarded) ? c.pointsAwarded : 0
+    return { ...c, pointsAwarded: Math.max(0, max === undefined ? p : Math.min(max, p)) }
+  })
+  return { ...a, criteria, totalScore: criteria.reduce((s, c) => s + c.pointsAwarded, 0) }
+}

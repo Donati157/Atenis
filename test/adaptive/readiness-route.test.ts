@@ -138,6 +138,13 @@ describe("GET /api/adaptive/readiness", () => {
     expect(body.displayName).toBe("plano cartesiano")
   })
 
+  it("tópico canônico ('objetivo > habilidade'): o rótulo é o objetivo SEM a moldura de conversa", async () => {
+    threadObjective = "Tenho prova de matemática amanhã sobre plano cartesiano"
+    masteryRows = [mastery("Tenho prova de matemática amanhã sobre plano cartesiano > Localizar pontos", 3)]
+    const body = await (await call(`${BASE}?threadId=t1`)).json()
+    expect(body.displayName).toBe("Matemática: plano cartesiano")
+  })
+
   it("usa o nome do tópico do modelo como rótulo, não a frase crua do aluno", async () => {
     threadObjective = "tenho uma prova sobre Plano Cartesiano na sexta"
     masteryRows = [mastery("plano cartesiano", 3)]

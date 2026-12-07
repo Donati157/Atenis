@@ -1,136 +1,173 @@
 // test/navigation/sidebar.test.ts
 //
-// A sidebar do aluno foi corrigida na ORIGEM: itens de staff não são
-// renderizados pra aluno. Estes testes travam duas coisas:
+// A NAVEGAÇÃO DEFINITIVA (dez/2026): uma sidebar só, igual para todos, com
+// EXATAMENTE quatro seções nesta ordem — Conversas · Preparação · Correção ·
+// Conta — e a identidade real (papel + e-mail) no rodapé. Gestão sai da
+// sidebar e vai para um menu do cabeçalho, só para staff.
 //
-//   1. a decisão por papel (função pura);
-//   2. o componente realmente usa essa decisão e NÃO esconde nada com CSS.
-//
-// Evidência de produção (HTML por papel no domínio oficial) é separada —
-// isto aqui é a rede de regressão.
+// Estes testes travam a decisão (função pura) e o componente (código-fonte),
+// porque o que importa aqui é o que é MONTADO — item escondido com CSS
+// continua no DOM.
 
 import { describe, it, expect } from "vitest"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { sidebarNav } from "../../lib/navigation/sidebar"
+import {
+  ACCOUNT_ITEMS,
+  SECTION_TITLES,
+  SIDEBAR_SECTIONS,
+  roleLabel,
+  sidebarNav,
+} from "../../lib/navigation/sidebar"
+import { EXAM_PREPS, CORRECTORS } from "../../lib/subjects"
 
 const SRC = readFileSync(
   join(import.meta.dirname, "..", "..", "components", "chat-dashboard.tsx"),
   "utf8",
 )
+const ASIDE = SRC.slice(SRC.indexOf("<aside"), SRC.indexOf("</aside>"))
 
-describe("sidebarNav — aluno", () => {
-  const aluno = sidebarNav("student")
-
-  it("não vê o menu antigo: Meu tutor e Matérias", () => {
-    expect(aluno.showMeuTutor).toBe(false)
-    expect(aluno.showMaterias).toBe(false)
+describe("estrutura da sidebar", () => {
+  it("tem EXATAMENTE quatro seções, nesta ordem", () => {
+    expect([...SIDEBAR_SECTIONS]).toEqual(["conversas", "preparacao", "correcao", "conta"])
   })
 
-  it("não vê Gestão", () => {
-    expect(aluno.showGestao).toBe(false)
-    expect(aluno.isStaff).toBe(false)
-    expect(aluno.isAdminOrLeader).toBe(false)
-  })
-
-  it("vê Preparação, Correção e Conta", () => {
-    expect(aluno.showPreparacao).toBe(true)
-    expect(aluno.showCorrecao).toBe(true)
-    expect(aluno.showConta).toBe(true)
-  })
-
-  it('a ação principal é "Novo objetivo", não "Nova conversa"', () => {
-    expect(aluno.primaryActionLabel).toBe("Novo objetivo")
-    expect(aluno.threadsLabel).toBe("Objetivos")
-    expect(aluno.threadsEmptyLabel).toContain("objetivos")
-  })
-
-  it("papel ausente, vazio ou desconhecido cai no menu de ALUNO (fail-closed)", () => {
-    for (const role of [null, undefined, "", "   ", "aluno", "Student", "hacker"]) {
-      const nav = sidebarNav(role)
-      expect(nav.isStaff, `role=${JSON.stringify(role)}`).toBe(false)
-      expect(nav.showMeuTutor).toBe(false)
-      expect(nav.showMaterias).toBe(false)
-      expect(nav.primaryActionLabel).toBe("Novo objetivo")
+  it("a sidebar é a MESMA para todos os papéis", () => {
+    for (const role of ["student", "professor", "leadership", "admin", null, "hacker"]) {
+      expect(sidebarNav(role).sections, String(role)).toEqual(SIDEBAR_SECTIONS)
     }
+  })
+
+  it("o componente monta as quatro seções na ordem — e nenhuma outra", () => {
+    const ids = [...ASIDE.matchAll(/aria-labelledby="sb-([a-z]+)"/g)].map((m) => m[1])
+    expect(ids).toEqual(["conversas", "preparacao", "correcao", "conta"])
+    const titles = [...ASIDE.matchAll(/<h3[\s\S]*?>\s*(?:<[^>]+\/>\s*)?([^<{]+?|\{nav\.threadsLabel\})\s*<\/h3>/g)]
+      .map((m) => m[1].trim())
+    expect(titles).toEqual(["{nav.threadsLabel}", "Preparação", "Correção", "Conta"])
+    expect(SECTION_TITLES.conversas).toBe("Conversas")
+  })
+
+  it("os módulos antigos SAÍRAM da sidebar", () => {
+    for (const fora of [
+      "Meu tutor",
+      "Matérias",
+      "Revisar hoje",
+      "Trilha de estudos",
+      "Insights",
+      "Sessão guiada",
+      "/dashboard/plan\"",
+      "/dashboard/insights",
+      "/dashboard/estudar",
+      "Gestão",
+    ]) {
+      expect(ASIDE, fora).not.toContain(fora)
+    }
+  })
+
+  it("Preparação lista ENEM, Vestibular e AP College Board", () => {
+    expect(EXAM_PREPS.map((e) => e.label)).toEqual(["ENEM", "Vestibular", "AP College Board"])
+    expect(ASIDE).toMatch(/EXAM_PREPS\.map/)
+  })
+
+  it("Correção lista Redação ENEM, Correção AP e Ensaio GCD", () => {
+    expect(CORRECTORS.map((c) => c.label)).toEqual(["Redação ENEM", "Correção AP", "Ensaio GCD"])
+    expect(ASIDE).toMatch(/CORRECTORS\.map/)
+  })
+
+  it("Conta tem Plano, Ajuda & FAQ e Sair — nesta ordem", () => {
+    expect(ACCOUNT_ITEMS.map((i) => i.label)).toEqual(["Plano", "Ajuda & FAQ", "Sair"])
+    const conta = ASIDE.slice(ASIDE.indexOf('aria-labelledby="sb-conta"'))
+    const iPlano = conta.indexOf("<span>Plano</span>")
+    const iAjuda = conta.indexOf("<span>Ajuda &amp; FAQ</span>")
+    const iSair = conta.indexOf("<span>Sair</span>")
+    expect(iPlano).toBeGreaterThan(-1)
+    expect(iAjuda).toBeGreaterThan(iPlano)
+    expect(iSair).toBeGreaterThan(iAjuda)
   })
 })
 
-describe("sidebarNav — staff", () => {
-  it("professor mantém a navegação administrativa", () => {
-    const nav = sidebarNav("professor")
-    expect(nav.isStaff).toBe(true)
-    expect(nav.showGestao).toBe(true)
-    expect(nav.showMeuTutor).toBe(true)
-    expect(nav.showMaterias).toBe(true)
-    expect(nav.primaryActionLabel).toBe("Nova conversa")
-    expect(nav.threadsLabel).toBe("Conversas")
-  })
-
-  it("admin e leadership também, com gestão ampliada", () => {
-    for (const role of ["admin", "leadership"]) {
-      const nav = sidebarNav(role)
-      expect(nav.isStaff, role).toBe(true)
-      expect(nav.isAdminOrLeader, role).toBe(true)
-      expect(nav.showGestao).toBe(true)
-      expect(nav.showMaterias).toBe(true)
+describe("Conversas é o centro", () => {
+  it('"Nova conversa" para todos', () => {
+    for (const role of ["student", "admin", null]) {
+      expect(sidebarNav(role).primaryActionLabel).toBe("Nova conversa")
+      expect(sidebarNav(role).threadsLabel).toBe("Conversas")
     }
   })
 
-  it("professor NÃO é admin/leadership", () => {
-    expect(sidebarNav("professor").isAdminOrLeader).toBe(false)
+  it("o botão de nova conversa fica DENTRO da seção Conversas, visível sempre", () => {
+    const conversas = ASIDE.slice(
+      ASIDE.indexOf('aria-labelledby="sb-conversas"'),
+      ASIDE.indexOf('aria-labelledby="sb-preparacao"'),
+    )
+    expect(conversas).toMatch(/onClick=\{newChat\}/)
+    expect(conversas).not.toMatch(/sm:hidden/)
   })
 
-  it("papel vem com espaço/caixa diferente do banco e ainda funciona", () => {
-    expect(sidebarNav(" Admin ").isStaff).toBe(true)
+  it("cada conversa mostra o OBJETIVO de estudo associado", () => {
+    expect(ASIDE).toMatch(/t\.objective && \(/)
+    expect(ASIDE).toMatch(/\{t\.objective\}/)
   })
 })
 
-describe("chat-dashboard usa a decisão — e não CSS", () => {
-  it("as seções de staff são montadas condicionalmente", () => {
-    expect(SRC).toContain("{nav.showGestao && (")
-    expect(SRC).toContain("{nav.showMeuTutor && (")
-    expect(SRC).toContain("{nav.showMaterias && (")
+describe("identidade real no rodapé", () => {
+  it("papel REAL, nunca valor fixo", () => {
+    expect(roleLabel("student")).toBe("Aluno")
+    expect(roleLabel("professor")).toBe("Professor")
+    expect(roleLabel("leadership")).toBe("Liderança")
+    expect(roleLabel("admin")).toBe("Administrador")
+    expect(roleLabel("admin", true)).toBe("Super-admin")
   })
 
-  it('os rótulos vêm de nav, sem ternário solto de "Nova conversa"', () => {
-    expect(SRC).toContain("nav.primaryActionLabel")
-    expect(SRC).toContain("{nav.threadsLabel}")
-    expect(SRC).not.toMatch(/isStaff\s*\?\s*"Nova conversa"/)
-    expect(SRC).not.toMatch(/isStaff\s*\?\s*"Conversas"/)
+  it("sem papel: não inventa 'Aluno'", () => {
+    expect(roleLabel(null)).toBeNull()
+    expect(roleLabel("")).toBeNull()
   })
 
-  it("nenhuma seção de staff é escondida com hidden/display:none", () => {
-    // Se alguém "corrigir" a sidebar com CSS, o link continua no HTML e no
-    // DOM. Olhamos o wrapper de cada seção — do gate até a heading.
-    const sections: Array<[string, string]> = [
-      ["Gestão", "{nav.showGestao && ("],
-      ["Meu tutor", "{nav.showMeuTutor && ("],
-      ["Matérias", "{nav.showMaterias && ("],
-    ]
-    for (const [heading, gate] of sections) {
-      const start = SRC.indexOf(gate)
-      expect(start, gate).toBeGreaterThan(-1)
-      const end = SRC.search(new RegExp(`\\n\\s*${heading}\\n`))
-      expect(end, heading).toBeGreaterThan(start)
+  it("papel desconhecido aparece como veio (é dado real)", () => {
+    expect(roleLabel("coordenador")).toBe("coordenador")
+  })
 
-      const wrapper = SRC.slice(start, end)
-      // `hidden` puro (não a variante responsiva `sm:hidden`) esconderia a
-      // seção mantendo-a no HTML.
-      expect(wrapper, heading).not.toMatch(/className="[^"]*(^|[\s"])hidden[\s"]/)
-      expect(wrapper, heading).not.toMatch(/display:\s*none/)
-      expect(wrapper, heading).not.toMatch(/\binvisible\b/)
+  it("o rodapé lê papel do profile e e-mail do usuário autenticado", () => {
+    expect(SRC).toMatch(/roleLabelFor\(profile\?\.role, isSuperAdmin\(user\.id\)\)/)
+    expect(ASIDE).toMatch(/data-testid="sidebar-role"/)
+    expect(ASIDE).toMatch(/\{user\.email\}/)
+    // a série não entra mais no rodapé: só papel + e-mail
+    expect(ASIDE).not.toMatch(/gradeLabel/)
+  })
+})
+
+describe("gestão continua acessível a staff — fora da sidebar", () => {
+  it("aluno não vê o menu de gestão", () => {
+    expect(sidebarNav("student").showGestaoMenu).toBe(false)
+    expect(sidebarNav(null).showGestaoMenu).toBe(false)
+    expect(sidebarNav("hacker").showGestaoMenu).toBe(false)
+  })
+
+  it("professor, liderança e admin veem", () => {
+    for (const role of ["professor", "leadership", "admin"]) {
+      expect(sidebarNav(role).showGestaoMenu, role).toBe(true)
     }
   })
 
-  it("a entrada de Plano existe e aponta pra página que lê o banco", () => {
-    expect(SRC).toContain('href="/dashboard/plano"')
+  it("o menu é MONTADO condicionalmente, não escondido com CSS", () => {
+    expect(SRC).toMatch(/\{nav\.showGestaoMenu && \(/)
+    const menu = SRC.slice(SRC.indexOf("{nav.showGestaoMenu && ("), SRC.indexOf("{/* Ação principal"))
+    // Nenhum ITEM de gestão é escondido por CSS. (O rótulo "Gestão" usa
+    // `hidden sm:inline` — esconde só o texto no celular, o botão continua;
+    // isso é responsividade, não controle de quem vê.)
+    const links = [...menu.matchAll(/<Link[\s\S]*?<\/Link>/g)].map((m) => m[0])
+    expect(links.length).toBe(5)
+    for (const l of links) {
+      expect(l).not.toMatch(/\bhidden\b/)
+      expect(l).not.toMatch(/display:\s*none/)
+    }
   })
 
-  it("o botão mobile de nova thread também respeita o papel", () => {
-    // Era o ponto que tinha ficado pra trás: existem DOIS botões
-    // (header sm+ e o sm:hidden dentro da sidebar).
-    const hits = SRC.match(/nav\.primaryActionLabel/g) ?? []
-    expect(hits.length).toBeGreaterThanOrEqual(3)
+  it("mantém as mesmas guardas de papel de antes", () => {
+    const menu = SRC.slice(SRC.indexOf("{nav.showGestaoMenu && ("), SRC.indexOf("<aside"))
+    expect(menu).toMatch(/href="\/dashboard\/students"/)
+    expect(menu).toMatch(/isAdminOrLeader && \([\s\S]*?\/dashboard\/teachers/)
+    expect(menu).toMatch(/profile\?\.role === "admin" && isSuperAdmin\(user\.id\) && \([\s\S]*?\/dashboard\/admins/)
+    expect(menu).toMatch(/isStaff && \([\s\S]*?\/dashboard\/material/)
   })
 })

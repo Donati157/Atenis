@@ -252,3 +252,69 @@ export function colorForScore(points: number): string {
   if (points >= 40) return "text-orange-400"
   return "text-red-400"
 }
+
+// ─── NORMALIZAÇÃO DA CORREÇÃO (servidor decide a aritmética) ──────────────
+//
+// Medido (dez/2026, cenário real): o modelo devolveu totalScore=520 com
+// competências 160+120+120+120+100 — a soma é 620, e 100 nem é nota válida
+// (o ENEM só tem 0/40/80/120/160/200). Na mesma bateria, omitiu
+// strengths/improvements do nível de cima (colocou dentro das competências)
+// e a rota respondia 500. O que o servidor pode calcular, ele calcula.
+
+export interface RawEnemCompetency {
+  id: string
+  pointsAwarded: number
+  level: number
+  strengths?: string[]
+  improvements?: string[]
+  [k: string]: unknown
+}
+
+/** Nota válida do ENEM: múltiplo de 40 entre 0 e 200. Entre dois níveis, fica no de baixo (o ENEM não dá ponto por intenção). */
+export function snapEnemPoints(p: number): number {
+  if (!Number.isFinite(p)) return 0
+  return Math.max(0, Math.min(200, Math.floor(p / 40) * 40))
+}
+
+export function normalizeEnemAnalysis<
+  T extends {
+    competencies: RawEnemCompetency[]
+    fleeingTheme: boolean
+    violatesHumanRights: boolean
+    strengths?: string[]
+    improvements?: string[]
+    totalScore?: number
+  },
+>(a: T): T & { totalScore: number; strengths: string[]; improvements: string[] } {
+  const competencies = a.competencies.map((c) => {
+    let points = snapEnemPoints(c.pointsAwarded)
+    if (a.fleeingTheme) points = 0
+    else if (c.id === "c5" && a.violatesHumanRights) points = 0
+    const { strengths: _s, improvements: _i, ...rest } = c
+    return { ...rest, pointsAwarded: points, level: points / 40 }
+  })
+  const collect = (key: "strengths" | "improvements") => {
+    const top = (a[key] ?? []).filter((s) => typeof s === "string" && s.trim())
+    if (top.length > 0) return top
+    // O modelo pôs a visão geral dentro das competências: aproveita o que
+    // ELE escreveu (sem inventar), sem repetir, até 5.
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const c of a.competencies) {
+      for (const s of c[key] ?? []) {
+        const k = s.trim().toLowerCase()
+        if (!k || seen.has(k)) continue
+        seen.add(k)
+        out.push(s.trim())
+      }
+    }
+    return out.slice(0, 5)
+  }
+  return {
+    ...a,
+    competencies,
+    totalScore: totalEnemScore(competencies.map((c) => c.pointsAwarded)),
+    strengths: collect("strengths"),
+    improvements: collect("improvements"),
+  }
+}

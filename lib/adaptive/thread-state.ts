@@ -29,25 +29,97 @@
 
 import { createHash } from "node:crypto"
 import { z } from "zod"
+import { ERROR_TYPES } from "@/lib/adaptive/error-types"
 import { getServiceClient } from "@/lib/supabase/service"
 
 const MARKER = "atenis:thread-state:v1"
 
 export const pendingQuestionSchema = z.object({
-  question: z.string().max(400).default(""),
-  /** Habilidade que a questão mede. Chave da evidência. */
-  skill: z.string().max(80).default(""),
+  /**
+   * O que o aluno tem diante de si para responder. No diagnóstico é a
+   * questão; no ensino e no simulado é o FINAL da última resposta do tutor —
+   * que é onde fica o exercício. O avaliador julga a fala do aluno contra
+   * isto, então não é preciso extrair o exercício do texto com regex.
+   */
+  question: z.string().max(4000).default(""),
+  /** Habilidade em texto (legado e legível). */
+  skill: z.string().max(120).default(""),
+  /** ÍNDICE na lista canônica `skills` — o identificador estável. */
+  skillIndex: z.number().int().min(0).nullable().default(null),
+  /**
+   * "scope" = pergunta de RECORTE feita na análise do material ("qual dessas
+   * figuras cai na prova?"). A resposta não é evidência: vira FOCO.
+   */
+  kind: z.enum(["diagnostic", "exercise", "simulation", "scope"]).default("diagnostic"),
+})
+
+/** Última avaliação feita pelo servidor — base da autocorreção. */
+export const lastEvaluatedSchema = z.object({
+  question: z.string().max(4000).default(""),
+  answer: z.string().max(2000).default(""),
+  items: z
+    .array(
+      z.object({
+        evidenceKey: z.string().max(240),
+        topic: z.string().max(160),
+        subject: z.string().max(80),
+        correct: z.boolean(),
+        verdict: z.enum(["correct", "partial", "incorrect"]),
+        skillIndex: z.number().int().min(0).nullable().default(null),
+      }),
+    )
+    .max(12)
+    .default([]),
 })
 
 export const threadStateSchema = z.object({
   objective: z.string().max(200).nullable().default(null),
   pending: pendingQuestionSchema.nullable().default(null),
+
+  // ---- motor pedagógico (tudo com default: linhas antigas continuam lendo) ----
+
+  /**
+   * HABILIDADES CANÔNICAS do objetivo. O identificador estável de uma
+   * habilidade é o seu índice aqui. Toda evidência, todo alvo de ensino e
+   * toda questão escolhem um ÍNDICE desta lista — ninguém escreve nome de
+   * habilidade em texto livre a cada turno, que era o que gerava tópicos
+   * duplicados ("identificar metáfora" × "identificar met\u0016fora").
+   */
+  skills: z.array(z.string().max(120)).max(12).default([]),
+  /** A lista veio da análise do material (true) ou foi derivada do objetivo? */
+  skillsFromMaterial: z.boolean().default(false),
+  /** Dificuldade atual por habilidade (1 reconhecimento → 5 estilo de prova). */
+  difficulty: z.record(z.string(), z.number().int().min(1).max(5)).default({}),
+  /** Acertos consecutivos por habilidade. */
+  streak: z.record(z.string(), z.number().int().min(0)).default({}),
+  /** Erros classificados recentes — base da detecção de RECORRÊNCIA. */
+  errors: z
+    .array(z.object({ s: z.number().int().min(0).nullable(), t: z.enum(ERROR_TYPES) }))
+    .max(24)
+    .default([]),
+  /** Representações já usadas na confusão atual (para não repetir). */
+  usedReps: z.array(z.string().max(40)).max(10).default([]),
+  /** Representação aplicada no último turno de remediação. */
+  lastRep: z.string().max(40).nullable().default(null),
+  /** Representação que funcionou (acerto logo depois dela). */
+  preferredRep: z.string().max(40).nullable().default(null),
+  lastEvaluated: lastEvaluatedSchema.nullable().default(null),
+  /**
+   * Diretivas de FEEDBACK ADMINISTRATIVO, escopo desta conversa. Só um
+   * administrador real grava aqui — verificado pelo papel no servidor.
+   */
+  directives: z.array(z.string().max(400)).max(5).default([]),
+  /** O que o aluno disse que cai na prova (resposta à pergunta de recorte). */
+  scopeNote: z.string().max(300).nullable().default(null),
+  /** Simulados corrigidos com ≥ 80% de acerto (princípio 27). */
+  simulationsPassed: z.number().int().min(0).default(0),
 })
 
 export type PendingQuestion = z.infer<typeof pendingQuestionSchema>
+export type LastEvaluated = z.infer<typeof lastEvaluatedSchema>
 export type ThreadState = z.infer<typeof threadStateSchema>
 
-export const EMPTY_STATE: ThreadState = { objective: null, pending: null }
+export const EMPTY_STATE: ThreadState = threadStateSchema.parse({})
 
 /**
  * Limpa um rótulo vindo do modelo antes de virar chave no banco.
@@ -115,10 +187,13 @@ export function stateRowId(threadId: string, userId: string): string {
   ].join("-")
 }
 
-function extract(row: Row): ThreadState | null {
-  const parts = row.parts
+/**
+ * Lê o estado de um `parts` de `chat_messages`. Exportado para a listagem de
+ * conversas, que lê o objetivo com o cliente do próprio usuário.
+ */
+export function extractThreadState(parts: unknown): ThreadState | null {
   if (!Array.isArray(parts)) return null
-  const hit = parts.find(
+  const hit = (parts as Array<Record<string, unknown>>).find(
     (p) =>
       p?.type === "text" &&
       typeof p.text === "string" &&
@@ -132,6 +207,10 @@ function extract(row: Row): ThreadState | null {
   } catch {
     return null
   }
+}
+
+function extract(row: Row): ThreadState | null {
+  return extractThreadState(row.parts)
 }
 
 /** Lê o estado e o id da linha que o guarda (pra atualizar no lugar). */

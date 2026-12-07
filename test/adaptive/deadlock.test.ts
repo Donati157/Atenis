@@ -44,34 +44,47 @@ describe("o tópico da evidência pertence ao objetivo", () => {
 })
 
 describe("a fase sai do diagnóstico quando a evidência chega", () => {
+  // As habilidades exigidas são a lista CANÔNICA da conversa, e as
+  // evidências caem exatamente nelas (evidenceTopic(objetivo, skills[i])).
+  // A fixture antiga usava como exigida uma habilidade com outro nome
+  // ("identificar figuras de linguagem") — combinação que o fluxo real não
+  // produz mais, porque tudo vem da mesma lista.
+  const skills = ["identificar metáfora", "identificar hipérbole"]
   const base = {
     objective: "figuras de linguagem",
     hasMaterial: true,
     materialAnalyzed: true,
-    requiredSkills: ["identificar figuras de linguagem"],
+    requiredSkills: skills,
   }
+  const topic = (i: number) => evidenceTopic(base.objective, skills[i])
 
   it("sem evidência: diagnostica", () => {
     expect(derivePhase({ ...base, matchedMastery: [] }).phase).toBe("diagnostic")
   })
 
   it("com UMA evidência: ainda diagnostica", () => {
-    const t = evidenceTopic(base.objective, "identificar metáfora")
-    expect(derivePhase({ ...base, matchedMastery: [row(t, 1)] }).phase).toBe("diagnostic")
+    expect(derivePhase({ ...base, matchedMastery: [row(topic(0), 1)] }).phase).toBe("diagnostic")
   })
 
-  it(`com ${MIN_EVIDENCE_FOR_TEACHING} evidências: ENSINA`, () => {
-    const t = evidenceTopic(base.objective, "identificar metáfora")
-    const d = derivePhase({ ...base, matchedMastery: [row(t, MIN_EVIDENCE_FOR_TEACHING)] })
+  it(`${MIN_EVIDENCE_FOR_TEACHING} evidências na MESMA habilidade ainda não bastam: cobre as outras`, () => {
+    // Princípio 3: o diagnóstico cobre os principais blocos. Duas respostas
+    // sobre a mesma habilidade não dizem nada sobre a outra.
+    const d = derivePhase({ ...base, matchedMastery: [row(topic(0), MIN_EVIDENCE_FOR_TEACHING)] })
+    expect(d.phase).toBe("diagnostic")
+  })
+
+  it("evidência cobrindo as habilidades exigidas: SAI do diagnóstico", () => {
+    const d = derivePhase({ ...base, matchedMastery: [row(topic(0), 1), row(topic(1), 1)] })
     expect(d.phase).not.toBe("diagnostic")
     expect(d.evidenceCount).toBeGreaterThanOrEqual(MIN_EVIDENCE_FOR_TEACHING)
   })
 
-  it("duas habilidades com uma tentativa cada também somam", () => {
-    const a = evidenceTopic(base.objective, "identificar metáfora")
-    const b = evidenceTopic(base.objective, "identificar hipérbole")
-    expect(derivePhase({ ...base, matchedMastery: [row(a, 1), row(b, 1)] }).phase)
-      .not.toBe("diagnostic")
+  it("o diagnóstico inicial é FINITO: cobre no máximo 3 habilidades e libera", () => {
+    const many = ["a", "b", "c", "d", "e", "f"].map((x) => `habilidade ${x}`)
+    const rows = many.slice(0, 3).map((sk) => row(evidenceTopic(base.objective, sk), 1))
+    const d = derivePhase({ ...base, requiredSkills: many, matchedMastery: rows })
+    expect(d.phase).not.toBe("diagnostic") // há lacuna (caixa 1) → ensina
+    expect(d.phase).toBe("teach_practice")
   })
 })
 

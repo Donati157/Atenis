@@ -147,20 +147,25 @@ describe("regressão #2 — ensino sempre puxa exercício", () => {
 
 // ───── REGRESSÃO #3: acerto → nova evidência → próxima habilidade ─────
 describe("regressão #3 — avança sem repetir eternamente", () => {
-  it("sem lacuna e domínio médio vira assess (oferece simulado)", () => {
+  // Esta suíte foi reescrita em dez/2026 junto com a máquina de fases. Dois
+  // testes antigos travavam um DEFEITO: "domínio entre 75% e 90% vira ready"
+  // — checado antes da integração e sem olhar cobertura. Dominar 2 de 8
+  // habilidades com caixa 4 dava "pronto — você demonstrou domínio". E
+  // "domínio médio vira assess (oferece simulado)" oferecia simulado com
+  // tudo PARCIAL, o que contraria o laço central (princípio 28).
+
+  it("sem lacuna mas tudo PARCIAL → consolida com prática, não oferece simulado", () => {
     const d = derivePhase({
       objective: "plano cartesiano",
       matchedMastery: [m("plano cartesiano", 3)],
       evidenceCount: 5,
     })
-    expect(d.phase).toBe("assess")
-    expect(phaseInstructionPrompt(d)).toMatch(/quer testar[\s\S]*pronto/i)
+    expect(d.phase).toBe("teach_practice")
+    expect(phaseInstructionPrompt(d)).toMatch(/UM exerc[íi]cio/)
   })
 
   it("domínio >= 90% vira SIMULADO, não 'pronto'", () => {
-    // Mudança de semântica vinda da especificação pedagógica: a prontidão
-    // alta é o GATILHO do simulado, não o fim da jornada. Declarar "pronto"
-    // sem nunca ter aplicado uma prova é justamente o que o método evita.
+    // A prontidão alta é o GATILHO do simulado, não o fim da jornada.
     const d = derivePhase({
       objective: "plano cartesiano",
       matchedMastery: [m("plano cartesiano", 5)],
@@ -170,25 +175,52 @@ describe("regressão #3 — avança sem repetir eternamente", () => {
     expect(phaseInstructionPrompt(d)).toMatch(/estilo do material/i)
   })
 
-  it("domínio entre 75% e 90% vira ready e proíbe inventar trabalho extra", () => {
+  it("domínio entre 75% e 90% NÃO é 'pronto': com 2+ habilidades, INTEGRA", () => {
     const d = derivePhase({
       objective: "plano cartesiano",
-      matchedMastery: [m("plano cartesiano", 4)],
+      matchedMastery: [m("plano cartesiano a", 4), m("plano cartesiano b", 4)],
       evidenceCount: 8,
     })
-    expect(d.phase).toBe("ready")
-    expect(phaseInstructionPrompt(d)).toMatch(/N(Ã|A)O.*invente trabalho extra/i)
+    expect(d.phase).toBe("integration")
+    expect(phaseInstructionPrompt(d)).toMatch(/PROIBIDO:\*\* dizer qual ferramenta/)
+  })
+
+  it("'pronto' (revisão final) só depois de um SIMULADO aprovado (princípio 27)", () => {
+    const tudoDominado = [m("a", 5), m("b", 5), m("c", 5)]
+    const sem = derivePhase({ objective: "plano cartesiano", matchedMastery: tudoDominado, evidenceCount: 12 })
+    expect(sem.phase).toBe("simulation")
+    const com = derivePhase({
+      objective: "plano cartesiano",
+      matchedMastery: tudoDominado,
+      evidenceCount: 12,
+      simulationsPassed: 1,
+    })
+    expect(com.phase).toBe("ready")
+    expect(phaseInstructionPrompt(com)).toMatch(/estimativa, n[ãa]o garantia/i)
+    expect(phaseInstructionPrompt(com)).toMatch(/PROIBIDO:\*\* declarar dom[íi]nio absoluto/)
+  })
+
+  it("dominar 2 de 8 habilidades NUNCA leva a 'pronto' nem a simulado", () => {
+    const d = derivePhase({
+      objective: "plano cartesiano",
+      matchedMastery: [m("plano cartesiano > a", 5), m("plano cartesiano > b", 5)],
+      evidenceCount: 10,
+      simulationsPassed: 3,
+      requiredSkills: ["a", "b", "c", "d", "e", "f", "g", "h"],
+    })
+    expect(d.phase).toBe("diagnostic") // testa as não testadas antes de tudo
   })
 
   it("simulado não reinicia o método quando o aluno erra", () => {
     const p = phaseInstructionPrompt(
       derivePhase({
         objective: "plano cartesiano",
-        matchedMastery: [m("plano cartesiano", 3)],
-        evidenceCount: 5,
+        matchedMastery: [m("plano cartesiano", 5)],
+        evidenceCount: 8,
       }),
     )
     expect(p).toMatch(/n(ã|a)o reinicia nada/i)
+    expect(p).toMatch(/NÃO reinicia o curso/)
   })
 })
 
@@ -247,15 +279,16 @@ describe("a fase é raciocínio interno", () => {
     }
   })
 
-  it("cobre as nove fases da máquina de estados", () => {
+  it("alcança as oito fases da máquina de estados", () => {
+    // "assess" saiu do caminho: era "ofereça o simulado" com domínio médio,
+    // o que contraria o laço central. Hoje, domínio médio sem lacuna
+    // CONSOLIDA (teach_practice), 75–90% INTEGRA e ≥ 90% SIMULA. O tipo
+    // continua existindo para não quebrar dados e headers antigos.
+    const m4 = [m("a", 4), m("b", 4), m("c", 4)]
     const m5 = [m("a", 5), m("b", 5), m("c", 5)]
-    const m3 = [m("a", 3), m("b", 3), m("c", 3)]
     const phases = new Set(
       [
         derivePhase({ objective: null, matchedMastery: [], evidenceCount: 0 }),
-        // Objetivo ainda vago + material não modelado → modelar o escopo.
-        // Com objetivo JÁ específico, o diagnóstico ganha (ver comentário em
-        // derivePhase: segurar o diagnóstico criava corrida com a análise).
         derivePhase({
           objective: "minha prova do livro",
           matchedMastery: [],
@@ -269,10 +302,14 @@ describe("a fase é raciocínio interno", () => {
           matchedMastery: [m("x", 3)],
           studentConfused: true,
         }),
-        derivePhase({ objective: "plano cartesiano", matchedMastery: [m("x", 3)], evidenceCount: 5 }),
-        derivePhase({ objective: "plano cartesiano", matchedMastery: m3, evidenceCount: 9 }),
-        derivePhase({ objective: "plano cartesiano", matchedMastery: [m("x", 4)], evidenceCount: 9 }),
+        derivePhase({ objective: "plano cartesiano", matchedMastery: m4, evidenceCount: 9 }),
         derivePhase({ objective: "plano cartesiano", matchedMastery: m5, evidenceCount: 12 }),
+        derivePhase({
+          objective: "plano cartesiano",
+          matchedMastery: m5,
+          evidenceCount: 12,
+          simulationsPassed: 1,
+        }),
       ].map((d) => d.phase),
     )
     expect(phases).toEqual(
@@ -282,10 +319,9 @@ describe("a fase é raciocínio interno", () => {
         "diagnostic",
         "teach_practice",
         "remediation",
-        "assess",
         "integration",
-        "ready",
         "simulation",
+        "ready",
       ]),
     )
   })

@@ -50,7 +50,7 @@ const CONTINUATION = new Set([
   "continua", "continuar", "segue", "seguir", "manda", "manda ver",
   "pode mandar", "quero", "quero sim", "isso", "isso mesmo", "certo",
   "ta bom", "tudo bem", "agora", "proxima", "proximo", "mais uma",
-  "entendi", "uhum", "aham",
+  "entendi", "uhum", "aham", "pode ser", "fechado", "show",
   // inglês
   "yes", "y", "yeah", "yep", "sure", "go", "go ahead", "lets go",
   "let s go", "let s start", "lets start", "start", "continue", "next",
@@ -196,6 +196,10 @@ const CONFUSION_PATTERNS = [
   /\bn(ã|a)o\s+entendo\b/i,
   /\bfiquei\s+(confus[ao]|perdid[ao])\b/i,
   /\bpode\s+(explicar|repetir)\s+de\s+novo\b/i,
+  // "pera", "peraí", "pera aí" — citado literalmente no princípio 9. Só
+  // quando é a fala inteira ou abre a frase: "pera" é também a fruta.
+  /^\s*p[eê]ra+(?:[ií]|\s+a[ií])?\s*[,.!?…]*(?:\s|$)/i,
+  /\bn(ã|a)o\s+(t(ô|o)|estou)\s+entendendo\b/i,
   // inglês
   /\b(i\s+)?do(n'?t|\s+not)\s+(understand|get\s+it|follow)\b/i,
   /\b(that|this)\s+do(esn'?t|es\s+not)\s+make\s+sense\b/i,
@@ -211,4 +215,68 @@ const CONFUSION_PATTERNS = [
 export function isConfusionMessage(text: string | null | undefined): boolean {
   if (!text) return false
   return CONFUSION_PATTERNS.some((re) => re.test(text))
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// RÓTULO DE EXIBIÇÃO DO OBJETIVO
+//
+// O objetivo GUARDADO é a frase do aluno, intacta: é identificador estável
+// (as chaves de evidência dependem dele) e não muda. Mas exibido cru, o
+// histórico e a barra de objetivo mostravam "Tenho prova de química semana
+// que vem sobre balanceamento de…" — medido no navegador, dez/2026. Este
+// rótulo é SÓ para a tela: tira a moldura de conversa e deixa o conteúdo.
+// Determinístico; na dúvida, devolve a frase original.
+// ───────────────────────────────────────────────────────────────────────────
+
+const WHEN =
+  String.raw`(?:\s+(?:n[ao]\s+|nest[ao]\s+|para\s+|pra\s+)?(?:semana\s+que\s+vem|pr[oó]xima\s+semana|amanh[ãa]|hoje|depois\s+de\s+amanh[ãa]|segunda|ter[çc]a|quarta|quinta|sexta|s[áa]bado|domingo|m[eê]s\s+que\s+vem|daqui\s+a\s+\S+\s+dias?)(?:-feira)?)?`
+const EXAM = String.raw`(?:prova|teste|avalia[çc][ãa]o|exame|simulado|recupera[çc][ãa]o|trabalho)`
+
+const LEADS: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
+  // "tenho prova de química semana que vem sobre X" → "Química: X"
+  [
+    new RegExp(
+      String.raw`^(?:eu\s+)?(?:tenho|terei|vou\s+ter|vai\s+ter)\s+(?:uma\s+)?${EXAM}\s+de\s+([\p{L}\s]{3,30}?)${WHEN}\s+(?:sobre|de|com)\s+(.+)$`,
+      "iu",
+    ),
+    (m) => `${cap(m[1].trim())}: ${m[2]}`,
+  ],
+  // "tenho prova sobre X" / "tenho prova semana que vem de X"
+  [
+    new RegExp(String.raw`^(?:eu\s+)?(?:tenho|terei|vou\s+ter|vai\s+ter)\s+(?:uma\s+)?${EXAM}${WHEN}\s+(?:sobre|de|com)\s+(.+)$`, "iu"),
+    (m) => m[1],
+  ],
+  // "preciso aprender X", "quero estudar X", "me ajuda a entender X"
+  [
+    /^(?:eu\s+)?(?:preciso|quero|queria|gostaria\s+de|tenho\s+que|vou)\s+(?:aprender|estudar|entender|revisar|treinar|praticar)\s+(?:sobre\s+)?(.+)$/iu,
+    (m) => m[1],
+  ],
+  [/^me\s+(?:ajuda|ajude|ensina|ensine|explica|explique)\s+(?:a\s+|com\s+)?(?:estudar|aprender|entender|revisar)?\s*(.+)$/iu, (m) => m[1]],
+]
+
+function cap(s: string): string {
+  return s ? s[0].toLocaleUpperCase("pt-BR") + s.slice(1) : s
+}
+
+export function objectiveLabel(objective: string | null | undefined): string | null {
+  const raw = (objective ?? "").replace(/\s+/g, " ").trim()
+  if (!raw) return null
+  let t = raw.replace(/^(?:oi|ol[áa]|bom\s+dia|boa\s+tarde|boa\s+noite)[,!.\s]+/iu, "")
+  for (const [re, pick] of LEADS) {
+    const m = t.match(re)
+    if (m) {
+      t = pick(m)
+      break
+    }
+  }
+  t = t
+    .replace(/\s+(?:para|pra)\s+(?:a\s+)?(?:minha|a)\s+(?:prova|avalia[çc][ãa]o|teste)\b.*$/iu, "")
+    // Pontuação final sai ANTES do "quando": medido (dez/2026), "Tenho prova
+    // de função quadrática na semana que vem." virava "Função quadrática na
+    // semana que vem" por causa do ponto final.
+    .replace(/[\s.!?,;:]+$/u, "")
+    .replace(new RegExp(`${WHEN}$`, "iu"), "")
+    .replace(/[\s.!?,;:]+$/u, "")
+    .trim()
+  return t.length >= 3 ? cap(t) : raw
 }

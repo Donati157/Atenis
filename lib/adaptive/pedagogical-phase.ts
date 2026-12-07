@@ -60,6 +60,10 @@ const READY_PERCENT = 75
 const INTEGRATION_PERCENT = 60
 /** Prontidão exigida pra entrar em simulado. */
 const SIMULATION_PERCENT = 90
+/** Revisão final só com prontidão muito alta E tudo dominado (princípio 27). */
+const READY_FINAL_PERCENT = 95
+/** O diagnóstico inicial cobre até este número de habilidades distintas. */
+export const INITIAL_DIAGNOSTIC_SKILLS = 3
 
 function normalize(s: string): string {
   return s
@@ -145,6 +149,13 @@ export function derivePhase(args: {
   /** Habilidades que o escopo da prova exige, vindas da análise do material. */
   requiredSkills?: string[]
   /**
+   * Simulados já aplicados e corrigidos com desempenho alto (≥ 80% de acerto),
+   * contados pelo servidor. Princípio 27: só se entra em revisão final quando
+   * os simulados mostram desempenho consistente — domínio item a item não
+   * basta.
+   */
+  simulationsPassed?: number
+  /**
    * Evidências AVALIADAS do objetivo. Por padrão é derivado de
    * `matchedMastery` (soma de `times_seen`), porque é exatamente isso que
    * significa "quantas vezes já avaliamos o aluno neste objetivo".
@@ -208,15 +219,39 @@ export function derivePhase(args: {
 
   // A transição que falhou no teste real: objetivo específico + evidência
   // insuficiente TEM que virar diagnóstico, nunca aula genérica.
-  if (evidenceCount < MIN_EVIDENCE_FOR_TEACHING) {
+  // ── COBERTURA DO ESCOPO ────────────────────────────────────────────────
+  // Habilidades exigidas (canônicas da conversa) que ainda NÃO têm evidência.
+  const required = args.requiredSkills ?? []
+  const isCovered = (skill: string) => {
+    const k = normalize(skill)
+    return matchedMastery.some((m) => {
+      const t = normalize(m.topic)
+      return t === k || t.endsWith(k) || t.includes(k) || k.includes(t)
+    })
+  }
+  const untested = required.filter((sk) => !isCovered(sk))
+  const testedCount = required.length - untested.length
+
+  // DIAGNÓSTICO INICIAL — curto, mas cobrindo os principais blocos (princ. 3).
+  //
+  // Antes saía do diagnóstico com 2 respostas quaisquer, mesmo que as duas
+  // fossem da MESMA habilidade. Agora exige também cobrir até 3 habilidades
+  // distintas (ou todas, se forem menos). É finito: cada resposta avaliada
+  // cobre uma habilidade, e o contador só cresce.
+  const initialCoverage = Math.min(INITIAL_DIAGNOSTIC_SKILLS, required.length)
+  if (
+    evidenceCount < MIN_EVIDENCE_FOR_TEACHING ||
+    (required.length > 0 && untested.length > 0 && testedCount < initialCoverage)
+  ) {
     return {
       phase: "diagnostic",
-      rationale: `Objetivo específico, mas só ${evidenceCount} evidência(s) — insuficiente pra saber o que ensinar.`,
+      rationale: `Diagnóstico inicial: ${evidenceCount} evidência(s), ${testedCount}/${required.length || "?"} habilidade(s) cobertas.`,
       gaps,
       evidenceCount,
     }
   }
 
+  // LACUNA → ensino mínimo dirigido (princípios 8 e 28).
   if (gaps.length > 0) {
     return {
       phase: "teach_practice",
@@ -226,57 +261,55 @@ export function derivePhase(args: {
     }
   }
 
+  // HABILIDADE AINDA NÃO TESTADA → testa antes de ensinar. Diagnóstico de
+  // cobertura, estruturado como o inicial: sem pré-ensino.
+  if (untested.length > 0) {
+    return {
+      phase: "diagnostic",
+      rationale: `Sem lacuna aberta, mas ${untested.length} habilidade(s) do escopo ainda sem evidência.`,
+      gaps,
+      evidenceCount,
+    }
+  }
+
   const avg =
     matchedMastery.length > 0
       ? matchedMastery.reduce((a, m) => a + (m.box / 5) * 100, 0) / matchedMastery.length
       : 0
+  const allMastered = matchedMastery.length > 0 && matchedMastery.every((m) => m.box >= 4)
 
-  // SIMULADO só com prontidão alta E cobertura suficiente das habilidades
-  // que o material exige. Prontidão alta em 1 de 6 habilidades não é
-  // prontidão pra prova — é prontidão pra um pedaço dela.
-  const required = args.requiredSkills ?? []
-  const covered = required.filter((skill) =>
-    matchedMastery.some((m) => normalize(m.topic).includes(normalize(skill)) ||
-      normalize(skill).includes(normalize(m.topic))),
-  )
-  // Sem análise do material não SABEMOS o escopo — e alegar "cobertura
-  // insuficiente" sem base seria inventar um bloqueio. Só barra quando há
-  // escopo modelado e ele de fato não foi coberto.
-  const coverageOk =
-    required.length === 0
-      ? true
-      : covered.length >= Math.ceil(required.length * 0.7)
-
-  if (avg >= SIMULATION_PERCENT && coverageOk) {
-    return {
-      phase: "simulation",
-      rationale: `Domínio ${Math.round(avg)}% e cobertura ${covered.length}/${required.length || matchedMastery.length} — aplicar simulado.`,
-      gaps,
-      evidenceCount,
-    }
-  }
-
-  if (avg >= SIMULATION_PERCENT && !coverageOk) {
-    // Domina o que foi testado, mas falta testar o resto do escopo da prova.
-    return {
-      phase: "assess",
-      rationale: `Domínio ${Math.round(avg)}% porém cobertura insuficiente (${covered.length}/${required.length}) — avaliar habilidades ainda não testadas.`,
-      gaps,
-      evidenceCount,
-    }
-  }
-
-  if (avg >= READY_PERCENT) {
+  // PRONTO PARA REVISÃO FINAL (princípio 27): tudo testado (garantido acima),
+  // tudo dominado, prontidão muito alta e evidência REPETIDA — não um acerto
+  // isolado por habilidade.
+  //
+  // Antes isto era `avg >= 75`, checado ANTES da integração e sem olhar
+  // cobertura: dominar 2 de 8 habilidades com caixa 4 dava "pronto — você
+  // demonstrou domínio do objetivo". Pior número que um medidor pode mostrar.
+  const consistentEvidence =
+    evidenceCount >= 3 * Math.max(1, required.length, matchedMastery.length)
+  const simulationProven = (args.simulationsPassed ?? 0) >= 1
+  if (avg >= READY_FINAL_PERCENT && allMastered && consistentEvidence && simulationProven) {
     return {
       phase: "ready",
-      rationale: `Domínio médio ${Math.round(avg)}% no objetivo.`,
+      rationale: `Domínio ${Math.round(avg)}%, tudo dominado, ${evidenceCount} evidências e simulado aprovado — revisão final.`,
       gaps,
       evidenceCount,
     }
   }
 
-  // Habilidades isoladas firmes mas ainda não combinadas: integração.
-  if (matchedMastery.length >= 3 && gaps.length === 0 && avg >= INTEGRATION_PERCENT) {
+  // SIMULADO a ~90% com cobertura completa (princípio 19).
+  if (avg >= SIMULATION_PERCENT) {
+    return {
+      phase: "simulation",
+      rationale: `Domínio ${Math.round(avg)}% com escopo coberto — simular a prova.`,
+      gaps,
+      evidenceCount,
+    }
+  }
+
+  // INTEGRAÇÃO entre ~75% e 90% (princípio 18): conceitos firmes isolados,
+  // falta combiná-los sem que alguém diga qual usar.
+  if (avg >= READY_PERCENT && matchedMastery.length >= 2) {
     return {
       phase: "integration",
       rationale: `${matchedMastery.length} habilidades sem lacuna a ${Math.round(avg)}% — misturar conceitos.`,
@@ -285,9 +318,10 @@ export function derivePhase(args: {
     }
   }
 
+  // Sem lacuna frágil, mas ainda PARCIAL: consolidar com prática dirigida.
   return {
-    phase: "assess",
-    rationale: `Sem lacuna frágil e domínio ${Math.round(avg)}% — hora de verificar prontidão.`,
+    phase: "teach_practice",
+    rationale: `Sem lacuna aberta e domínio ${Math.round(avg)}% — consolidar o que está parcial.`,
     gaps,
     evidenceCount,
   }
@@ -379,19 +413,29 @@ concordância ("sim", "ok", "vamos"), não uma resposta à sua questão.
       const gapList = decision.gaps.map((g) => g.topic).join(", ")
       return `${header}
 
-**FASE: ENSINO + PRÁTICA.** Lacuna identificada: **${gapList}**.
+**FASE: ENSINO + PRÁTICA.** ${
+        gapList
+          ? `Lacuna identificada: **${gapList}**.`
+          : "Habilidade a consolidar: veja o bloco ALVO DESTE TURNO."
+      }
 
-**FAÇA, nesta ordem, na MESMA resposta:**
-1. Ensine **só essa lacuna** — não dê aula sobre o objetivo inteiro nem
-   revise o que ele já acertou.
-2. **UM** exemplo curto.
-3. **UM exercício** pra ele resolver agora.
+**MINI-LESSON — ensine só essa lacuna, nesta ordem, na MESMA resposta, curta:**
+1. **CONCEITO** — só o necessário para fechar ESTA lacuna, não o objetivo inteiro.
+2. **MODELO MENTAL** — uma imagem ou regra que ajude a lembrar.
+3. **EXEMPLO** — um, curto, de preferência do material.
+4. **CONTRASTE** — quando houver conceito parecido que costuma ser confundido.
+5. **UM exercício** pra ele resolver agora, sem voltar à explicação. Se usar
+   um trecho do material, ele PRECISA conter de fato o que está sendo pedido —
+   pedir "encontre a metáfora" num trecho sem metáfora ensina errado. Em
+   exercício de reconhecimento, não diga qual é o recurso do trecho.
 
 **PROIBIDO:**
-- Terminar com "quer continuar?", "quer que eu explique mais?" ou qualquer
-  pergunta que devolva a condução pro aluno. O método conduz o estudo.
+- Terminar com "quer fazer um exercício?", "quer continuar?", "posso explicar
+  mais?" ou qualquer pergunta que devolva a condução pro aluno. O método
+  conduz. Termine com o exercício.
 - Explicar e parar sem exercício. Ensino sem prática não gera evidência.
-- Explicar conceitos que ele já demonstrou dominar.`
+- Reexplicar o que ele já demonstrou dominar.
+- Aula longa ou panorama do capítulo por causa de um erro localizado.`
     }
 
     case "material_analysis":
@@ -434,18 +478,22 @@ básico do que ele já domina.`
     case "simulation":
       return `${header}
 
-**FASE: SIMULADO.** Prontidão alta e cobertura suficiente.
+**FASE: SIMULADO.**
 
 **FAÇA:** questões NOVAS no estilo do material — mesma linguagem, tamanho,
-estrutura, dificuldade e tipo de raciocínio da prova real. Aplique, colha as
-respostas e só então corrija.
+estrutura, dificuldade, tipo de raciocínio e distribuição de conteúdo da prova
+real. **Numere** as questões ("Questão 1", "Questão 2"…). Misture conceitos e
+NÃO diga qual conceito cada questão exige. Peça que o aluno responda
+numerando as respostas. Não entregue gabarito nem dicas antes da resposta.
 
-**PROIBIDO:** copiar literalmente questão protegida do material. Crie
-equivalentes.
+**PROIBIDO:** copiar literalmente questão protegida; mostrar respostas;
+indicar o conceito de cada questão.
 
-Na correção: para cada erro, diagnostique o TIPO (conceito, conta, leitura,
-vocabulário, distração, incompleto) e faça intervenção cirúrgica só naquela
-lacuna — depois um novo simulado. Errar no simulado NÃO reinicia o curso.`
+Quando ele devolver as respostas, o servidor corrige item a item e mostra a
+tabela. Na correção: para cada erro, diagnostique o TIPO (conceito, conta,
+leitura, vocabulário, distração, incompleto) e faça intervenção cirúrgica só
+naquela lacuna — depois novas questões ou um novo simulado.
+Errar no simulado NÃO reinicia o curso: falhar numa questão não reinicia nada.`
 
     case "assess":
       return `${header}
@@ -464,10 +512,15 @@ não reinicia nada.`
     case "ready":
       return `${header}
 
-**FASE: PRONTO.** O aluno demonstrou domínio do objetivo.
+**FASE: REVISÃO FINAL.** Pelas evidências, todas as habilidades do escopo
+foram testadas e estão dominadas, com acertos repetidos.
 
-**FAÇA:** diga isso de forma direta e ofereça a cola final (regras de ouro,
-pegadinhas, macete de verificação). **NÃO** invente trabalho extra só pra
-prolongar a sessão.`
+**FAÇA:** diga que, pelo que ele DEMONSTROU, está em condição de revisão
+final — e que isso é uma estimativa, não garantia de nota. Ofereça a cola
+final (regras de ouro, pegadinhas, como verificar a resposta) e termine com
+uma questão nova de manutenção no estilo da prova.
+
+**PROIBIDO:** declarar domínio absoluto, prometer nota ou aprovação,
+inventar trabalho só para prolongar a sessão.`
   }
 }

@@ -25,6 +25,9 @@ let currentUser: { id: string } | null = { id: "aluno-teste" }
 // streamText (doStream). O mock cobre os dois e registra qual foi usado.
 const objectCalls: Array<{ system?: string; prompt?: unknown[] }> = []
 let objectShouldFail = false
+// Representação estruturada (confusão). null → o mock devolve um objeto que
+// não é representação, e a rota cai no texto livre (caminho de reserva).
+let repPayload: Record<string, unknown> | null = null
 
 vi.mock("@ai-sdk/openai", () => ({
   openai: () => ({
@@ -44,7 +47,9 @@ vi.mock("@ai-sdk/openai", () => ({
       if (objectShouldFail) throw new Error("falha simulada do generateObject")
       // Responde conforme o schema pedido: diagnóstico ou análise de material.
       const sys = objectCalls[objectCalls.length - 1]?.system ?? ""
-      const payload = /analisa o material/i.test(sys)
+      const payload = repPayload && /NÃO ENTENDEU a explicação anterior/.test(sys)
+        ? repPayload
+        : /analisa o material/i.test(sys)
         ? {
             summary: "Cobre figuras de linguagem em A Cabeça do Santo.",
             concepts: ["figuras de linguagem", "narrador"],
@@ -132,6 +137,7 @@ vi.mock("@/lib/supabase/server", () => {
 
 vi.mock("@/lib/adaptive/evidence", () => ({
   recordEvidence: async () => ({ ok: true, box: 1, recorded: true }),
+  reviseEvidence: async () => ({ ok: true, box: 2 }),
 }))
 
 // Cache da análise de material: controlado pelo teste.
@@ -282,7 +288,8 @@ describe("diagnóstico é estrutural, não um pedido ao modelo", () => {
     // O modelo não escreveu uma linha neste turno.
     expect(captured, "não pode cair em streamText").toHaveLength(0)
     expect(body).toContain("quero ver o que você já reconhece")
-    expect(body).toContain("Me explica com suas palavras")
+    // Um dos templates do SERVIDOR (variam pelo tipo de questão — princípio 3).
+    expect(body).toMatch(/Sobre .+[?]/)
     expect(body).not.toMatch(/é uma figura de linguagem/i)
   })
 
@@ -356,6 +363,52 @@ describe("confusão não avança e troca representação", () => {
     })
   }
 
+  it("a representação escolhida pelo SERVIDOR é montada pelo servidor: tabela é tabela", async () => {
+    // Medido no cenário real: pedida a tabela, o modelo escrevia texto corrido.
+    cachedAnalysis = ANALYSIS
+    repPayload = {
+      concept: "metáfora",
+      contrastWith: "comparação",
+      rows: [
+        { aspect: "Compara", a: "sem conectivo", b: "com 'como'" },
+        { aspect: "Exemplo", a: "a vida é uma viagem", b: "forte como um touro" },
+        { aspect: "Erro comum", a: "achar que precisa de 'como'", b: "chamar de metáfora" },
+      ],
+      check: "Em 'seus olhos são duas estrelas', qual dos dois recursos aparece? Por quê?",
+    }
+    try {
+      const res = await POST(
+        new Request("http://localhost/api/chat", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            messages: [T1(), botMsg("a1", "..."), T2(), botMsg("a2", "..."), userMsg("m3", "não entendi")],
+            threadId: "thread-1",
+          }),
+        }),
+      )
+      const body = await res.text()
+      expect(res.headers.get("x-atenis-phase")).toBe("representation-structured")
+      expect(body).toContain("Vou explicar de outro jeito.")
+      expect(body).toContain("| | metáfora | comparação |")
+      expect(body).toContain("Sua vez:")
+      expect(captured, "não pode cair em streamText").toHaveLength(0)
+    } finally {
+      repPayload = null
+    }
+  })
+
+  it("representação incompleta cai no texto livre com a diretiva (reserva)", async () => {
+    cachedAnalysis = ANALYSIS
+    repPayload = { concept: "metáfora", rows: [], check: "" }
+    try {
+      await call([T1(), botMsg("a1", "..."), T2(), botMsg("a2", "..."), userMsg("m3", "não entendi")])
+      expect(sysOf()).toMatch(/REPRESENTAÇÃO OBRIGATÓRIA/)
+    } finally {
+      repPayload = null
+    }
+  })
+
   it("confusão NÃO é tratada como resposta errada (não gera evidência)", async () => {
     cachedAnalysis = ANALYSIS
     await call([T1(), botMsg("a1", "..."), T2(), botMsg("a2", "..."), userMsg("m3", "não entendi")])
@@ -413,8 +466,16 @@ describe("attachment multi-turn", () => {
 
   it("em turno de TEXTO (não diagnóstico) o PDF continua no payload", async () => {
     cachedAnalysis = ANALYSIS
+    // As DUAS habilidades do material já têm evidência (o diagnóstico inicial
+    // cobre os principais blocos antes de ensinar), e metáfora é lacuna →
+    // fase de ENSINO, em texto livre.
+    // Tópicos CANÔNICOS, montados pelas mesmas funções que a rota usa.
+    const { resolveObjective } = await import("../../lib/adaptive/objective")
+    const { evidenceTopic } = await import("../../lib/adaptive/thread-state")
+    const obj = resolveObjective({ stored: null, fromClient: undefined, userTexts: ["me ajuda com metáfora no livro"] }).objective!
     masteryRows = [
-      { subject: "Português", topic: "metáfora", box: 1, times_seen: 3, times_correct: 1, last_seen: new Date().toISOString(), next_review: null },
+      { subject: "Português", topic: evidenceTopic(obj, "identificar metáfora"), box: 1, times_seen: 3, times_correct: 1, last_seen: new Date().toISOString(), next_review: null },
+      { subject: "Português", topic: evidenceTopic(obj, "identificar anáfora"), box: 2, times_seen: 2, times_correct: 1, last_seen: new Date().toISOString(), next_review: null },
     ]
     await call([userMsg("m1", "me ajuda com metáfora no livro", true)])
     expect(filePartsIn(captured[0]?.prompt).length).toBeGreaterThan(0)
@@ -475,7 +536,10 @@ describe("integração e simulado", () => {
   })
 
   it("habilidades firmes mas não combinadas → INTEGRAÇÃO, sem dizer a ferramenta", async () => {
-    masteryRows = [forte("metáfora", 3), forte("anáfora", 3), forte("hipérbole", 3)]
+    // "Firmes" = DOMINADAS (caixa 4). Antes a fixture usava caixa 3, que o
+    // próprio stateFromBox classifica como PARCIAL — e o princípio 18 manda
+    // integrar só DEPOIS de os conceitos isolados estarem dominados.
+    masteryRows = [forte("metáfora", 4), forte("anáfora", 4), forte("hipérbole", 4)]
     await call([userMsg("m1", "me ajuda com metáfora, anáfora e hipérbole no livro")])
     expect(sysOf()).toMatch(/FASE: INTEGRAÇÃO/)
     expect(sysOf()).toMatch(/PROIBIDO:\*\* dizer qual ferramenta/)
@@ -721,13 +785,24 @@ describe("persistência sobrevive ao serverless", () => {
       join(import.meta.dirname, "..", "..", "app/api/chat/route.ts"),
       "utf8",
     )
-    // Dentro dos streams estruturados, nada de fire-and-forget.
+    // Dentro dos streams, nada de fire-and-forget. A escrita da mensagem do
+    // assistente passou para o helper `saveAssistant`, que AGUARDA a
+    // persistência — então o guarda é: (a) o helper aguarda, (b) os três
+    // caminhos de resposta aguardam o helper.
+    const helper = src.slice(
+      src.indexOf("const saveAssistant = async"),
+      src.indexOf("const writeText ="),
+    )
+    expect(helper).toMatch(/await persistenceTask/)
+    expect(src).not.toMatch(/void persistenceTask/)
     const scopeBlock = src.slice(
       src.indexOf('material_analysis" && threadId'),
-      src.indexOf("const masteryTool"),
+      src.indexOf("CAMINHO 3"),
     )
-    expect(scopeBlock).not.toMatch(/void persistenceTask/)
-    expect(scopeBlock).toMatch(/await persistenceTask/)
+    expect(scopeBlock).toMatch(/await saveAssistant\(/)
+    const freeText = src.slice(src.indexOf("CAMINHO 3"))
+    expect(freeText).toMatch(/await saveAssistant\(full\)/)
+    expect(freeText).toMatch(/await persistThreadState\(nextPending\)/)
   })
 })
 
@@ -758,18 +833,27 @@ describe("robustez da análise do material", () => {
 })
 
 describe("evidência: continuidade e confusão não contam", () => {
-  it("a tool recusa registrar domínio quando o aluno só disse 'sim'", async () => {
-    // Guarda de servidor: antes isto dependia de o modelo não chamar a tool.
+  it("só uma RESPOSTA é avaliada — 'sim', 'ok' e 'não entendi' nunca viram evidência", async () => {
+    // A tool `record_mastery` saiu: ela dependia de o modelo decidir chamá-la
+    // e escrevia o nome da habilidade em texto livre. Hoje a única escrita de
+    // evidência é a avaliação do servidor, e ela é guardada por `isAnswerTurn`.
     const src = readFileSync(
       join(import.meta.dirname, "..", "..", "app/api/chat/route.ts"),
       "utf8",
     )
-    const bloco = src.slice(src.indexOf("const masteryTool"), src.indexOf("const result = streamText"))
-    expect(bloco).toMatch(/if \(awaitingAnswer \|\| studentConfused\)/)
-    expect(bloco).toMatch(/return \{\s*ok: false/)
-    // E a recusa acontece ANTES de qualquer escrita.
-    expect(bloco.indexOf("awaitingAnswer || studentConfused")).toBeLessThan(
-      bloco.indexOf("recordEvidence"),
-    )
+    // (a palavra aparece em comentários que explicam a remoção; o que não
+    // pode existir é a tool registrada)
+    expect(src).not.toMatch(/record_mastery\s*:/)
+    expect(src).not.toMatch(/const masteryTool/)
+    expect(src).not.toMatch(/^\s*tools:\s*(?:isFast|\{|undefined)/m)
+    const bloco = src.slice(src.indexOf("const isAnswerTurn ="), src.indexOf("// ── FASE com a evidência nova"))
+    // a avaliação só roda em turno de resposta...
+    expect(bloco).toMatch(/turnKind === "answer"/)
+    expect(bloco).toMatch(/&& isAnswerTurn\)/)
+    // ...e é a única chamada de recordEvidence na rota
+    expect(src.match(/recordEvidence\(/g)?.length).toBe(1)
+    expect(bloco).toMatch(/recordEvidence\(/)
+    // e "sim" só conta contra uma questão de sim/não
+    expect(bloco).toMatch(/turnKind === "yes_no" && !!pending && isYesNoQuestion/)
   })
 })
