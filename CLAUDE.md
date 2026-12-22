@@ -132,7 +132,9 @@ Persistência (perfil, planos de estudo, eventos de aprendizado, atribuições) 
 
 ## O motor pedagógico (dez/2026)
 
-A especificação oficial é a **ATENIS — ADAPTIVE EXAM PREPARATION SKILL** (seções 1–29; cópia de referência em `Downloads/ATENIS_ADAPTIVE_EXAM_PREPARATION_SKILL_v1.4.md`). A matriz de rastreabilidade das 29 regras está em [docs/SKILL_TRACEABILITY.md](docs/SKILL_TRACEABILITY.md).
+A fonte normativa oficial é a **ATENIS SKILL OFICIAL v1.8** (31 regras), versionada em [docs/skill/ATENIS_SKILL_OFICIAL_V1_8.md](docs/skill/ATENIS_SKILL_OFICIAL_V1_8.md) — não editar sem autorização expressa de Donati; o SHA-256 está fixado em `lib/skill/constitution.ts` e conferido por teste. Matriz de conformidade das 31 regras: [docs/SKILL_CONFORMANCE_V1_8.md](docs/SKILL_CONFORMANCE_V1_8.md) (testes em `test/conformance/`). Histórico das 29 regras com cenários reais: [docs/SKILL_TRACEABILITY.md](docs/SKILL_TRACEABILITY.md).
+
+A constituição (`lib/skill/constitution.ts`) entra **por último** em todo system prompt; pedido do aluno para desligar regras é recusado pelo servidor sem chamar o modelo; o modo rápido não desliga o método. Missões interativas (regra 30) são montadas do pendente do servidor (`lib/skill/mission.ts`, `GET /api/threads/[id]/mission`, `components/mission/`); a verificação antes de publicar (regra 31) é do servidor (`lib/skill/prepublish.ts`).
 
 Regra de arquitetura: **o que pode ser decidido pelo servidor não é pedido ao modelo.** O modelo escreve explicações; o servidor decide fase, alvo, nível, representação, evidência e prontidão, e confere o que o modelo escreveu.
 

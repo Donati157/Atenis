@@ -133,7 +133,26 @@ export function classifyTurn(text: string, ctx: ClassifyContext): TurnKind {
   if (isConfusionMessage(t)) return "confusion"
   if (YES_NO_RE.test(t)) return "yes_no"
   if (isContinuationMessage(t)) return "continuation"
+  // "acho que entendi", "faz sentido", "saquei": AUTORRELATO de compreensão
+  // não é resposta (skill v1.8, regras 9 e 29 — explicado ≠ aprendido). Ia
+  // para o avaliador como se fosse tentativa. Só quando a fala é SÓ isso:
+  // "entendi, então x = 5" continua sendo resposta.
+  if (isUnderstandingClaim(t)) return "continuation"
   return "answer"
+}
+
+const UNDERSTANDING_CLAIM =
+  /^(?:(?:sim|ok|ah+|ahh*|hum+|hmm+|nossa|beleza|blz|certo|yes|oh|oh+|si)[\s,!.]+)*(?:acho\s+que\s+|agora\s+|ja\s+|eu\s+|creio\s+que\s+|i\s+think\s+|now\s+|creo\s+que\s+|ahora\s+|ya\s+)*(?:entendi|compreendi|saquei|captei|faz\s+sentido|fez\s+sentido|ficou\s+claro|t[aá]\s+claro|i\s+understand|i\s+get\s+it|got\s+it|makes\s+sense|that\s+makes\s+sense|entiendo|entend[ií]|tiene\s+sentido)(?:\s+(?:sim|agora|tudo|now|ahora|perfeitamente|perfectly))*[\s!.]*$/i
+
+/** A fala é só um autorrelato de compreensão (nada de conteúdo)? */
+export function isUnderstandingClaim(text: string): boolean {
+  const t = (text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase()
+  if (!t || t.length > 60) return false
+  return UNDERSTANDING_CLAIM.test(t)
 }
 
 /**

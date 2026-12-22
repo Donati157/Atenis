@@ -26,6 +26,7 @@
 import type { PhaseDecision } from "@/lib/adaptive/pedagogical-phase"
 import { phaseInstructionPrompt } from "@/lib/adaptive/pedagogical-phase"
 import { knowledgeStatePrompt, type KnowledgeSummary } from "@/lib/adaptive/knowledge-state"
+import { CONSTITUTION_PROMPT } from "@/lib/skill/constitution"
 
 /**
  * NÚCLEO. Entra em todo request, então cada linha aqui custa por turno.
@@ -145,6 +146,11 @@ export function composeSystemPrompt(args: ComposeArgs): string {
     args.phaseInstructionOverride ??
       phaseInstructionPrompt(args.decision, { awaitingAnswer: args.awaitingAnswer }),
   )
+
+  // Constituição (skill oficial v1.8) DEPOIS de matéria/prova/corretor e da
+  // fase: instrução recente vence instrução enterrada, e nenhuma camada
+  // especializada pode desligá-la. Só o idioma vem depois (não conflita).
+  parts.push(CONSTITUTION_PROMPT)
 
   if (args.languageDirective) parts.push(args.languageDirective)
 

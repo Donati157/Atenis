@@ -63,6 +63,8 @@ export const pendingQuestionSchema = z.object({
    * em texto claro — o aluno consegue ler esta linha.
    */
   answerKeySealed: z.string().max(12000).nullable().default(null),
+  /** Missão ativa (skill v1.8, regras 30/31): "seq.hash". Ver lib/skill/mission.ts. */
+  missionId: z.string().max(40).nullable().default(null),
 })
 
 /** Última avaliação feita pelo servidor — base da autocorreção. */
@@ -102,6 +104,8 @@ export const lastEvaluatedSchema = z.object({
 export const threadStateSchema = z.object({
   objective: z.string().max(200).nullable().default(null),
   pending: pendingQuestionSchema.nullable().default(null),
+  /** Contador de missões desta conversa (numera "Missão N"). */
+  missionSeq: z.number().int().min(0).default(0),
 
   // ---- motor pedagógico (tudo com default: linhas antigas continuam lendo) ----
 

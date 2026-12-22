@@ -507,6 +507,9 @@ const DEFINITION_PATTERNS: RegExp[] = [
   // Sem `\b` antes de `é`: em JS `\b` é ASCII, então não existe fronteira de
   // palavra entre um espaço e `é` — a alternativa com \b nunca casava.
   /(?:^|[\s(])é\s+(?:a|o)\s+(?:atribui[çc][ãa]o|substitui[çc][ãa]o|compara[çc][ãa]o|exagero|invers[ãa]o|figura)/i,
+  // "Hipérbole é um exagero…" — com artigo indefinido só os substantivos
+  // definitórios; "O que é uma figura de linguagem?" é pergunta legítima.
+  /(?:^|[\s(])é\s+uma?\s+(?:atribui[çc][ãa]o|substitui[çc][ãa]o|compara[çc][ãa]o|exagero|invers[ãa]o)/i,
   /\bou\s+seja,\s/i,
   /\bisto\s+é,\s/i,
 ]

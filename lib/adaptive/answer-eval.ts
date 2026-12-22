@@ -239,6 +239,8 @@ export interface EvaluateAnswerArgs {
    * argumento dele e o veredito anterior.
    */
   contest?: { argument: string; previous: string }
+  /** Imagens da resposta (lousa), como data URL PNG. */
+  images?: string[]
   /** Gabarito resolvido sem ver a resposta do aluno (quando disponível). */
   answerKey?: AnswerKey | null
   /** Opções do provedor (esforço de raciocínio etc.) — vêm da config do servidor. */
@@ -339,7 +341,21 @@ ${args.answer.slice(0, 2000)}${skillList}${material}${answerKeyPrompt(args.answe
 
 ${RULES}
 - Se o pedido tinha VÁRIAS questões numeradas (simulado), devolva UM item por questão que o aluno respondeu, na ordem.`,
-      prompt: "Classifique conforme as regras.",
+      // Resposta desenhada na lousa (skill v1.8, regra 30.4): a imagem vai
+      // junto, e o avaliador julga o traço — não a descrição em texto.
+      ...(args.images && args.images.length > 0
+        ? {
+            messages: [
+              {
+                role: "user" as const,
+                content: [
+                  { type: "text" as const, text: "Classifique conforme as regras. A resposta do aluno é o desenho na imagem." },
+                  ...args.images.slice(0, 2).map((image) => ({ type: "image" as const, image })),
+                ],
+              },
+            ],
+          }
+        : { prompt: "Classifique conforme as regras." }),
     })
     args.onUsage?.({
       inputTokens: usage?.inputTokens ?? 0,

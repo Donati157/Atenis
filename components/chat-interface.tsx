@@ -3,6 +3,9 @@
 import { useRef, useEffect, useState, useMemo } from "react"
 import { useChat } from "@ai-sdk/react"
 import { DefaultChatTransport } from "ai"
+import { MissionCard } from "@/components/mission/mission-card"
+import type { DrawingPayload } from "@/components/mission/writing-board"
+import type { Mission } from "@/lib/skill/mission"
 import { useDraft } from "@/lib/use-draft"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -350,6 +353,47 @@ export function ChatInterface({
 
   const isLoading = status === "streaming" || status === "submitted"
 
+  // MISSÃO ATIVA (skill v1.8, regra 30): lida do SERVIDOR depois de cada
+  // turno — nunca do texto do modelo —, então o cartão mostra sempre o id e
+  // o item da missão pendente agora.
+  const [mission, setMission] = useState<Mission | null>(null)
+  useEffect(() => {
+    if (isLoading || messages.length === 0 || !effectiveThreadId) {
+      if (isLoading) setMission(null)
+      return
+    }
+    let cancelled = false
+    const lang = typeof navigator !== "undefined" && /^en/i.test(navigator.language) ? "en" : "pt"
+    fetch(`/api/threads/${effectiveThreadId}/mission?lang=${lang}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { mission: null }))
+      .then((j: { mission: Mission | null }) => {
+        if (!cancelled) setMission(j.mission ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setMission(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isLoading, messages.length, effectiveThreadId])
+
+  const submitMissionText = (answer: string, missionId: string) => {
+    if (isLoading) return
+    setMission(null)
+    sendMessage({ role: "user", parts: [{ type: "text", text: answer }] }, { body: { mission: { id: missionId } } })
+  }
+  const submitMissionDrawing = (d: DrawingPayload, missionId: string) => {
+    if (isLoading) return
+    setMission(null)
+    sendMessage(
+      {
+        role: "user",
+        parts: [{ type: "text", text: `✍️ Minha resposta está desenhada na lousa (${d.strokes.length} traço${d.strokes.length === 1 ? "" : "s"}).` }],
+      },
+      { body: { mission: { id: missionId, drawing: d } } },
+    )
+  }
+
   // Fim de turno: "streaming"/"submitted" → "ready".
   const wasLoadingRef = useRef(false)
   useEffect(() => {
@@ -639,11 +683,6 @@ export function ChatInterface({
               {mainBadge.text}
             </span>
           )}
-          {mode === "fast" && (
-            <span className="inline-flex items-center gap-2 rounded-full border border-muted-foreground/50 bg-muted/30 px-3 py-1 text-xs text-muted-foreground">
-              ⚡ Modo Rápido (resposta direta)
-            </span>
-          )}
         </div>
       )}
 
@@ -723,6 +762,15 @@ export function ChatInterface({
             />
           )
         })}
+
+        {!isLoading && mission && messages[messages.length - 1]?.role === "assistant" && (
+          <MissionCard
+            mission={mission}
+            disabled={isLoading}
+            onSubmitText={submitMissionText}
+            onSubmitDrawing={submitMissionDrawing}
+          />
+        )}
 
         {isLoading && messages[messages.length - 1]?.role === "user" && (
           <div className="flex gap-3 max-w-3xl mx-auto animate-fade-in">

@@ -44,7 +44,8 @@ import { cn } from "@/lib/utils"
 import { roleLabel as roleLabelFor, sidebarNav } from "@/lib/navigation/sidebar"
 
 // "atenis" é o Método Atenis — o produto. "fast" (resposta direta, sem
-// persona) segue suportado no backend mas não aparece na UI.
+// persona) NÃO desliga mais o método: desde a constituição (skill v1.8) o
+// servidor ignora o pedido e aplica as regras em toda interação pedagógica.
 //
 // O modo "prova" FOI REMOVIDO junto com o seletor "Método | Prova". Ele
 // apresentava simulado e método como escolhas concorrentes, o que é um erro
