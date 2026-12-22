@@ -748,6 +748,55 @@ export function praiseCorrectionNote(language: string | null): string {
  * ação (princípios 13 e 26). Recuperação ativa (15) + teach-back (16): não
  * depende de conteúdo novo, então não há como errar o assunto.
  */
+// ─── RECUPERAÇÃO ATIVA (princípio 15) ─────────────────────────────────────
+//
+// Responder copiando a explicação que acabou de ser dada não demonstra
+// recuperação — o aluno só transcreveu. O servidor detecta a cópia (n-gramas
+// da resposta presentes na explicação anterior, fora dos trechos citados, que
+// o aluno pode legitimamente repetir) e não registra evidência: pede a
+// resposta com as palavras dele, sem voltar à explicação.
+
+const foldWords = (t: string) =>
+  t
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+
+/** Fração dos 4-gramas da resposta que estão na explicação anterior. */
+export function copiedFraction(answer: string, explanation: string): number {
+  // Trechos citados (bloco ou aspas) saem da explicação: repetir o trecho
+  // do material na resposta é apontar evidência, não copiar a aula.
+  const expl = explanation.replace(/^>.*$/gm, " ").replace(/[“"«][^”"»\n]{1,400}[”"»]/g, " ")
+  const a = foldWords(answer)
+  if (a.length < 12) return 0
+  const e = foldWords(expl)
+  const grams = new Set<string>()
+  for (let i = 0; i + 4 <= e.length; i++) grams.add(e.slice(i, i + 4).join(" "))
+  let hit = 0
+  let total = 0
+  for (let i = 0; i + 4 <= a.length; i++) {
+    total++
+    if (grams.has(a.slice(i, i + 4).join(" "))) hit++
+  }
+  return total === 0 ? 0 : hit / total
+}
+
+export const COPY_THRESHOLD = 0.6
+
+export function copiesExplanation(answer: string, explanation: string): boolean {
+  return copiedFraction(answer, explanation) >= COPY_THRESHOLD
+}
+
+export function retrievalRetry(language: string | null): string {
+  if (language === "en")
+    return "That answer repeats the explanation I gave almost word for word — it doesn't show yet whether you can do it on your own. Without scrolling up: answer again in your own words, and say *how you know*."
+  if (language === "es")
+    return "Esa respuesta repite casi palabra por palabra la explicación que te di — todavía no muestra si lo haces solo. Sin volver a leer arriba: responde de nuevo con tus palabras y di *cómo lo sabes*."
+  return "Essa resposta repete quase palavra por palavra a explicação que eu dei — ainda não mostra se você consegue sozinho. Sem voltar à explicação acima: responda de novo com as suas palavras e diga *como você sabe*."
+}
+
 export function fallbackActivity(skill: string | null, language: string | null): string {
   // As habilidades são escritas como verbo ("reconhecer e justificar a
   // metáfora no texto"). "Explique **reconhecer…**" ficava agramatical —
@@ -780,6 +829,23 @@ A resposta anterior do aluno estava CORRETA (ou melhor do que o tutor avaliou). 
 - Reconheça o erro de forma direta, em uma frase, sem se justificar e sem defender a correção anterior.
 - O progresso do aluno JÁ foi recalculado pelo servidor; não penalize nada.
 - Depois siga com a próxima atividade normalmente.`
+
+/**
+ * A avaliação ficou INCONCLUSIVA pela segunda vez (ou não houve pergunta de
+ * esclarecimento): nenhuma evidência foi gravada e o tutor não pode afirmar
+ * certo nem errado.
+ */
+export const INCONCLUSIVE_DIRECTIVE = `## AVALIAÇÃO INCONCLUSIVA — o servidor não conseguiu avaliar com segurança a resposta do aluno e NÃO registrou evidência
+- Não diga que a resposta está certa nem que está errada.
+- Mostre, de forma breve, o raciocínio completo da questão e o que uma resposta precisa deixar explícito.
+- Termine com UMA questão nova e curta sobre o mesmo ponto.`
+
+/** Contestação reavaliada sem conclusão segura: não sustenta a correção anterior. */
+export function selfCorrectionInconclusive(clarification: string): string {
+  return `## REAVALIAÇÃO INCONCLUSIVA — o servidor reavaliou a resposta contestada e NÃO conseguiu confirmar nem a correção anterior nem a do aluno
+- Não defenda a correção anterior. Diga com honestidade que quer confirmar antes de registrar.
+- Faça exatamente esta pergunta de esclarecimento ao aluno, e pare: "${clarification.replace(/"/g, "'")}"`
+}
 
 export const SELF_CORRECTION_UPHELD = `## REAVALIAÇÃO — o servidor reavaliou a resposta anterior e a correção se mantém
 - Explique com precisão e respeito o que faltou ou estava errado, apontando o trecho exato da resposta dele.

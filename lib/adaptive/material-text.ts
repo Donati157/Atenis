@@ -200,7 +200,7 @@ export function withMaterialAsText(
 
 // ── VALIDAÇÃO DE CITAÇÕES (princípio 1) ──────────────────────────────────
 
-const squash = (s: string) => norm(s).replace(/[^a-z0-9]/g, "")
+export const squash = (s: string) => norm(s).replace(/[^a-z0-9]/g, "")
 
 /** Trechos entre aspas com pelo menos `minWords` palavras. */
 export function quotedSpans(text: string, minWords = 4): Array<{ quote: string; index: number }> {
@@ -215,7 +215,7 @@ export function quotedSpans(text: string, minWords = 4): Array<{ quote: string; 
 }
 
 /** O contexto antes da citação a atribui ao material? */
-const ATTRIBUTION =
+export const ATTRIBUTION =
   /\b(?:livro|obra|trecho|texto|material|autora?|narrador|cap[íi]tulo|p[áa]gina|romance|conto|poema|verso|estrofe|personagem|diz|afirma|escreve|descreve|narra|lemos|aparece)\b/i
 
 /**

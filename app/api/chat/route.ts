@@ -1,3 +1,4 @@
+import { after } from "next/server"
 import {
   consumeStream,
   convertToModelMessages,
@@ -41,6 +42,10 @@ import {
   readinessAdjustments,
   SELF_CORRECTION_OVERTURNED,
   SELF_CORRECTION_UPHELD,
+  INCONCLUSIVE_DIRECTIVE,
+  selfCorrectionInconclusive,
+  copiesExplanation,
+  retrievalRetry,
   simulationCorrectionTable,
   skillStats,
   stripAdminMarker,
@@ -71,6 +76,7 @@ import {
   withMaterialAsText,
   type MaterialText,
 } from "@/lib/adaptive/material-text"
+import { QuoteGuard, guardText, removedQuoteActivity } from "@/lib/adaptive/quote-guard"
 import { readinessForObjective, type MasteryRow } from "@/lib/adaptive/recommendation"
 import {
   languageDirectivePrompt,
@@ -88,13 +94,17 @@ import {
   saveMaterialAnalysis,
   type MaterialAnalysis,
 } from "@/lib/adaptive/material"
-import { evaluateAnswer, confidenceOf, overallVerdict } from "@/lib/adaptive/answer-eval"
+import { confidenceOf, overallVerdict, solveReference } from "@/lib/adaptive/answer-eval"
+import { sealAnswerKey, openAnswerKey } from "@/lib/adaptive/answer-key-store"
+import { assessAnswer, type Assessment } from "@/lib/adaptive/evaluator"
+import { modelConfig, providerOptionsFor, type ModelSpec } from "@/lib/adaptive/evaluator-config"
 import {
   EMPTY_STATE,
   evidenceTopic,
   loadThreadState,
   sanitizeLabel,
   saveThreadState,
+  attachAnswerKey,
   threadOwner,
   type ThreadState,
 } from "@/lib/adaptive/thread-state"
@@ -741,7 +751,27 @@ export async function POST(req: Request) {
   const materialAnalysis: MaterialAnalysis | null = hasMaterial ? cachedMaterial : null
   const responseLanguage = resolveResponseLanguage(userTexts)
   const gradeLabel = gradeLevel ? GRADE_LABELS[gradeLevel] ?? gradeLevel : "Ensino Médio"
-  const model = openai("gpt-4o-mini")
+  // Geração pedagógica (rápida) e avaliação acadêmica (camadas) separadas;
+  // modelos configurados pelo servidor (lib/adaptive/evaluator-config.ts).
+  const mcfg = modelConfig()
+  const model = openai(mcfg.main.id)
+  const handleFor = (spec: ModelSpec) => ({ model: openai(spec.id), providerOptions: providerOptionsFor(spec) })
+  const evalModels = {
+    primary: handleFor(mcfg.evaluator),
+    escalation: mcfg.escalation ? handleFor(mcfg.escalation) : null,
+  }
+  const logAssessment = (what: string, a: Assessment) =>
+    console.info(
+      "[atenis] avaliação",
+      JSON.stringify({
+        what,
+        status: a.status,
+        route: a.route,
+        calls: a.calls,
+        reasons: a.reasons,
+        escalation: mcfg.escalation?.id ?? mcfg.escalationSource,
+      }),
+    )
   const excerpts = materialAnalysis?.excerpts ?? []
   const materialTexts = await materialTextsP
   mark("extract_material_text")
@@ -891,15 +921,21 @@ export async function POST(req: Request) {
   if (turnKind === "contest" && tstate.lastEvaluated && resolvedObjective && userId) {
     const le = tstate.lastEvaluated
     const previous = le.items.map((it, k) => `item ${k + 1}: ${it.verdict}`).join("; ")
-    const re = await evaluateAnswer({
-      model,
+    // Contestação vai SEMPRE ao avaliador mais capaz (quando configurado):
+    // a primeira avaliação já foi posta em dúvida.
+    const reAssess = await assessAnswer({
+      models: evalModels,
+      language: responseLanguage,
       question: le.question,
       answer: le.answer,
       skills,
       excerpts,
+      answerKey: openAnswerKey(le.answerKeySealed),
       contest: { argument: lastUserText, previous },
     })
     mark("reevaluate")
+    logAssessment("contestacao", reAssess)
+    const re = reAssess.status === "decided" ? reAssess.verdict : null
     const rank = { incorrect: 0, partial: 1, correct: 2 } as const
     let improved = 0
     const items = [...le.items]
@@ -919,6 +955,7 @@ export async function POST(req: Request) {
             subject: old.subject,
             topic: old.topic,
             correct: true,
+            detail: `contestacao:${old.verdict}->${neu.verdict}`,
           })
         }
         // O erro que tinha sido atribuído a essa habilidade deixa de contar
@@ -928,6 +965,17 @@ export async function POST(req: Request) {
         items[k] = { ...old, verdict: neu.verdict, correct: nowCorrect }
         improved++
       }
+    }
+    if (improved > 0 && le.prior) {
+      // A escada de dificuldade volta ao ponto de antes da avaliação errada
+      // e é reaplicada com o veredito certo: o aluno não fica um nível
+      // abaixo (nem perde a sequência de acertos) por erro do tutor. Os
+      // erros já foram descontados acima; daqui só vale a escada.
+      const replay = applyVerdicts(
+        { ...tstate, difficulty: { ...le.prior.difficulty }, streak: { ...le.prior.streak } },
+        items.map((it) => ({ skillIndex: it.skillIndex, verdict: it.verdict, errorType: null })),
+      )
+      tstate = { ...tstate, difficulty: replay.difficulty, streak: replay.streak }
     }
     if (improved > 0) {
       // Domínio reconstruído no banco: relê para a prontidão do turno.
@@ -939,7 +987,13 @@ export async function POST(req: Request) {
       if (data) masteryAfter = data as MasteryRow[]
     }
     tstate = { ...tstate, errors, lastEvaluated: { ...le, items } }
-    extras.push(improved > 0 ? SELF_CORRECTION_OVERTURNED : SELF_CORRECTION_UPHELD)
+    extras.push(
+      improved > 0
+        ? SELF_CORRECTION_OVERTURNED
+        : reAssess.status === "inconclusive" && reAssess.clarification
+          ? selfCorrectionInconclusive(reAssess.clarification)
+          : SELF_CORRECTION_UPHELD,
+    )
     awaitingAnswer = true
     // Explicar a correção é feedback, não pré-ensino: vai por texto livre.
     forceFreeText = true
@@ -1000,16 +1054,62 @@ export async function POST(req: Request) {
   if (turnKind === "yes_no" && !isAnswerTurn) awaitingAnswer = true
 
   let evaluatedThisTurn = false
+  /** Pergunta de esclarecimento acadêmico quando a avaliação foi inconclusiva. */
+  let clarification: string | null = null
+  let clarifyPrior: string | null = null
+  let answerForEval = lastUserText
   if (!isFast && resolvedObjective && userId && pending && pending.question && isAnswerTurn) {
-    const verdict = await evaluateAnswer({
-      model,
+    // Resposta anterior inconclusiva + esclarecimento de agora: julgadas JUNTAS.
+    answerForEval = pending.priorAnswer
+      ? `${pending.priorAnswer}\n\n[Esclarecimento do aluno, a pedido do tutor]: ${lastUserText}`.slice(0, 2000)
+      : lastUserText
+    // RECUPERAÇÃO ATIVA (princípio 15): resposta que transcreve a explicação
+    // anterior não é evidência — nem chama o avaliador.
+    const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")
+    const lastAssistantText = (lastAssistant?.parts ?? [])
+      .map((p) => (p.type === "text" ? (p as { text: string }).text : ""))
+      .join("\n")
+    const copied =
+      !pending.priorAnswer &&
+      pending.kind === "exercise" &&
+      copiesExplanation(lastUserText, lastAssistantText || pending.question)
+    const assessment: Assessment = copied
+      ? {
+          status: "inconclusive",
+          verdict: null,
+          route: "deterministic",
+          reasons: ["copia_da_explicacao"],
+          clarification: retrievalRetry(responseLanguage),
+          calls: 0,
+        }
+      : await assessAnswer({
+      models: evalModels,
+      language: responseLanguage,
       question: pending.question,
-      answer: lastUserText,
+      answer: answerForEval,
       skills,
       expectedSkillIndex: pending.skillIndex,
       excerpts,
+      answerKey: openAnswerKey(pending.answerKeySealed),
     })
     mark("answer_eval")
+    logAssessment("resposta", assessment)
+
+    // INCONCLUSIVO: nenhuma evidência. Na 1ª vez, o tutor pede um
+    // esclarecimento específico; na 2ª, segue sem registrar (não prende o
+    // aluno num laço de perguntas).
+    if (assessment.status === "inconclusive") {
+      if (!pending.priorAnswer && assessment.clarification) {
+        clarification = assessment.clarification
+        // Cópia da explicação: a cópia não entra no julgamento seguinte.
+        if (copied) clarifyPrior = "[resposta anterior desconsiderada: era cópia da explicação do tutor]"
+      } else {
+        tstate = { ...tstate, pending: null }
+        extras.push(INCONCLUSIVE_DIRECTIVE)
+      }
+    }
+    const verdict = assessment.status === "decided" ? assessment.verdict : null
+    const priorLadder = { difficulty: { ...tstate.difficulty }, streak: { ...tstate.streak } }
 
     if (verdict && verdict.kind === "answered" && verdict.items.length > 0) {
       const subj = subject ?? "geral"
@@ -1051,8 +1151,10 @@ export async function POST(req: Request) {
         pending: null,
         lastEvaluated: {
           question: pending.question,
-          answer: lastUserText.slice(0, 2000),
+          answer: answerForEval.slice(0, 2000),
           items: recorded,
+          answerKeySealed: pending.answerKeySealed ?? null,
+          prior: priorLadder,
         },
       }
       lastVerdicts = verdict.items
@@ -1212,6 +1314,32 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
       { ...tstate, objective: resolvedObjective, pending: nextPending },
       threadStateRow.rowId,
     )
+    // GABARITO CEGO: resolvido DEPOIS da resposta (fora do caminho crítico),
+    // sem ver a resposta do aluno, pelo avaliador mais capaz. Cifrado.
+    if (
+      nextPending &&
+      nextPending.kind !== "scope" &&
+      nextPending.question &&
+      !nextPending.answerKeySealed &&
+      evalModels.escalation &&
+      userId
+    ) {
+      const q = nextPending.question
+      const strong = evalModels.escalation
+      const tid = threadId
+      const uid = userId
+      const job = async () => {
+        const key = await solveReference({ model: strong.model, providerOptions: strong.providerOptions, question: q, excerpts })
+        const sealed = sealAnswerKey(key)
+        if (sealed) await attachAnswerKey(tid, uid, q, sealed)
+      }
+      try {
+        after(job)
+      } catch {
+        // Fora de um contexto de request do Next (testes): melhor esforço.
+        void job().catch(() => undefined)
+      }
+    }
   }
 
   const saveAssistant = async (text: string) => {
@@ -1266,6 +1394,31 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
   }
 
   const prefixText = prefixes.filter(Boolean).join("\n\n")
+
+  // ───────────────────────────────────────────────────────────────────
+  // ESCLARECIMENTO ACADÊMICO — avaliação inconclusiva (sem evidência).
+  //
+  // A resposta era ambígua ou o avaliador se contradisse. O servidor não
+  // registra domínio nem erro: faz UMA pergunta específica e julga a
+  // próxima fala junto com esta. Sem chamada ao modelo de geração.
+  // ───────────────────────────────────────────────────────────────────
+  if (clarification && pending) {
+    const ask = clarification
+    const text = [prefixText, ask].filter(Boolean).join("\n\n")
+    const stream = createUIMessageStream({
+      originalMessages: messages,
+      execute: async ({ writer }) => {
+        writeText(writer, "srv-clarify", text)
+        await persistThreadState({
+          ...pending,
+          question: `${pending.question}\n\n${ask}`.slice(-4000),
+          priorAnswer: (clarifyPrior ?? answerForEval).slice(0, 2000),
+        })
+        await saveAssistant(text)
+      },
+    })
+    return respond(stream, "clarification")
+  }
 
   /**
    * Gera o CORPO de uma pergunta diagnóstica (sem a abertura), com todos os
@@ -1412,7 +1565,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
         const anchors = materialFullText
           ? quoteBank(excerpts, relevantPassages(materialFullText, passageTerms), 14)
           : excerpts
-        const body = await buildDiagnosticBody({
+        const rawBody = await buildDiagnosticBody({
           targetSkill: target?.skill ?? null,
           excerptsForAnchor: anchors,
           summary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
@@ -1421,6 +1574,9 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
           // Com trechos literais em mãos, não reenvia o PDF.
           stripPdf: anchors.length > 0,
         })
+        // O trecho em bloco é literal por construção; o ENUNCIADO é do modelo
+        // e pode repetir parte do trecho entre aspas — mesma guarda.
+        const body = materialFullText ? guardText(rawBody, materialFullText).text : rawBody
         writer.write({ type: "text-delta", id, delta: body })
         writer.write({ type: "text-end", id })
 
@@ -1429,6 +1585,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
           skill: target?.skill ?? sanitizeLabel(resolvedObjective),
           skillIndex: target?.index ?? null,
           kind: "diagnostic",
+          priorAnswer: null, answerKeySealed: null,
         })
         await saveAssistant(`${head}\n\n${body}`)
       },
@@ -1522,15 +1679,15 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
             stripPdf: true,
           })
           body = `${renderMaterialScopeBody({ ...analysis, scopingQuestion: "" }, responseLanguage).trim()}\n\n${diagnosticOpener(responseLanguage)}\n\n${q}`
-          nextPending = { question: q, skill: first ?? "", skillIndex: first ? 0 : null, kind: "diagnostic" }
+          nextPending = { question: q, skill: first ?? "", skillIndex: first ? 0 : null, kind: "diagnostic", priorAnswer: null, answerKeySealed: null }
         } else if (analysis) {
           body = renderMaterialScopeBody(analysis, responseLanguage)
           nextPending = analysis.scopingQuestion?.trim()
-            ? { question: analysis.scopingQuestion.trim(), skill: "", skillIndex: null, kind: "scope" }
+            ? { question: analysis.scopingQuestion.trim(), skill: "", skillIndex: null, kind: "scope", priorAnswer: null, answerKeySealed: null }
             : tstate.pending
         } else {
           body = scopeFallbackBody(responseLanguage)
-          nextPending = { question: body, skill: "", skillIndex: null, kind: "scope" }
+          nextPending = { question: body, skill: "", skillIndex: null, kind: "scope", priorAnswer: null, answerKeySealed: null }
         }
 
         await saveThreadState(
@@ -1574,20 +1731,62 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
       messages: modelMessages,
       abortSignal: req.signal,
     })
-    writer.merge(result.toUIMessageStream({ sendFinish: false }))
-    const text = await result.text
+    // GUARDA DE CITAÇÕES NO STREAMING (princípio 1). Medido na regressão do
+    // livro real: o modelo citou como exercício uma frase que não está na
+    // obra, e ela foi EXIBIDA durante o streaming (a nota de correção só
+    // vinha no fim). Agora todo trecho entre aspas/em bloco fica retido até
+    // ser conferido contra o texto real; o que não confere nunca é exibido.
+    const guard = !isFast && materialFullText ? new QuoteGuard(materialFullText) : null
+    const textId = "llm-text"
+    let text = ""
+    writer.write({ type: "text-start", id: textId })
+    try {
+      for await (const delta of result.textStream) {
+        const out = guard ? guard.push(delta) : delta
+        if (out) {
+          text += out
+          writer.write({ type: "text-delta", id: textId, delta: out })
+        }
+      }
+    } catch (e) {
+      console.error("[atenis] falha no streaming do texto livre", String((e as Error)?.message ?? e).slice(0, 200))
+      if (!text.trim()) {
+        const fail =
+          responseLanguage === "en"
+            ? "I had a problem answering just now. Could you send that again?"
+            : responseLanguage === "es"
+              ? "Tuve un problema para responder ahora. ¿Puedes enviarlo de nuevo?"
+              : "Tive um problema para responder agora. Pode mandar de novo?"
+        text = fail
+        writer.write({ type: "text-delta", id: textId, delta: fail })
+      }
+    }
+    const tail = guard ? guard.flush() : ""
+    if (tail) {
+      text += tail
+      writer.write({ type: "text-delta", id: textId, delta: tail })
+    }
+    writer.write({ type: "text-end", id: textId })
 
-    // CITAÇÃO INVENTADA (princípio 1). O prompt proíbe; o servidor confere.
-    // Trecho entre aspas atribuído ao material que não está no texto real
-    // ganha uma correção explícita, na mesma resposta. Vem ANTES da
-    // atividade: a última coisa que o aluno lê tem de ser a próxima ação.
+    // Trecho removido pela guarda: o exercício pode ter ficado sem o trecho.
+    // O servidor acrescenta uma atividade sobre um trecho VERIFICADO.
     let quoteNote = ""
+    if (guard && (guard.removed.length > 0 || guard.repaired.length > 0)) {
+      console.warn(
+        "[atenis] guarda de citação",
+        JSON.stringify({ removed: guard.removed.length, repaired: guard.repaired.length, phase: decision.phase }),
+      )
+    }
+    if (guard && guard.removed.length > 0) {
+      const verified = verifyExcerpts(materialAnalysis?.excerpts ?? [], materialFullText)
+      quoteNote = removedQuoteActivity(verified, target?.skill ?? null, responseLanguage, text)
+      if (quoteNote) writeText(writer, "srv-quote-check", "\n\n" + quoteNote)
+    }
+    // Rede de segurança: depois da guarda, nada inventado deveria restar.
     if (!isFast && materialFullText) {
       const fake = fabricatedQuotes(text, materialFullText)
       if (fake.length > 0) {
-        quoteNote = fabricatedQuoteNote(fake, responseLanguage)
-        console.warn("[atenis] citação fora do material", JSON.stringify({ n: fake.length, phase: decision.phase }))
-        writeText(writer, "srv-quote-check", "\n\n" + quoteNote)
+        console.error("[atenis] citação inventada passou pela guarda", JSON.stringify({ n: fake.length }))
       }
     }
 
@@ -1602,7 +1801,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
 
     const activityRequired = !isFast && isTeachingPhase && turnKind !== "correction_request"
     let appended = ""
-    if (activityRequired && !endsWithActivity(text)) {
+    if (activityRequired && !endsWithActivity(quoteNote || text)) {
       appended = fallbackActivity(target?.skill ?? null, responseLanguage)
       console.warn(
         "[atenis] resposta sem próxima ação — atividade acrescentada pelo servidor",
@@ -1645,6 +1844,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
                 : studentConfused && pending?.kind === "diagnostic"
                   ? "diagnostic"
                   : "exercise",
+            priorAnswer: null, answerKeySealed: null,
           }
     await persistThreadState(nextPending)
     await saveAssistant(full)
@@ -1689,6 +1889,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
             skill: target?.skill ?? "",
             skillIndex: target?.index ?? null,
             kind: "exercise",
+            priorAnswer: null, answerKeySealed: null,
           })
           await saveAssistant(`${lead}\n\n${body}`)
           return
@@ -1737,9 +1938,9 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
         })
         mark("simulation_structured")
         if (qs) {
-          const body = renderSimulation(qs, bank, responseLanguage)
+          const body = guardText(renderSimulation(qs, bank, responseLanguage), materialFullText).text
           writeText(writer, "sim-body", body)
-          await persistThreadState({ question: body.slice(-4000), skill: "", skillIndex: null, kind: "simulation" })
+          await persistThreadState({ question: body.slice(-4000), skill: "", skillIndex: null, kind: "simulation", priorAnswer: null, answerKeySealed: null })
           await saveAssistant(`${lead}\n\n${body}`)
           return
         }

@@ -222,15 +222,37 @@ export async function reviseEvidence(input: {
   const sb = getServiceClient()
   if (!sb) return { ok: false, box: null, error: "service_role_not_configured" }
 
+  // A MESMA linha é corrigida (nunca uma segunda evidência para a mesma
+  // tentativa), e a correção fica registrada nos metadados: o que era antes,
+  // quando e por quê — auditável, sem apagar nada.
+  const { data: rows, error: readError } = await sb
+    .from("learning_events")
+    .select("id, correct, metadata")
+    .eq("user_id", input.userId)
+    .eq("kind", "exercise_answer")
+    .filter("metadata->>evidence_key", "eq", input.evidenceKey)
+    .limit(2)
+  if (readError) return { ok: false, box: null, error: readError.message }
+  const row = (rows ?? [])[0] as { id: string; correct: boolean | null; metadata: Record<string, unknown> | null } | undefined
+  if (!row) return { ok: false, box: null, error: "evidence_not_found" }
+
+  const metadata = row.metadata ?? {}
+  const history = Array.isArray(metadata.revisions) ? (metadata.revisions as unknown[]) : []
   const { error: updError } = await sb
     .from("learning_events")
     .update({
       correct: input.correct,
       score: input.correct ? 1 : 0,
+      metadata: {
+        ...metadata,
+        revisions: [
+          ...history,
+          { from: row.correct, to: input.correct, at: new Date().toISOString(), reason: input.detail ?? "revisao" },
+        ].slice(-5),
+      },
     })
+    .eq("id", row.id)
     .eq("user_id", input.userId)
-    .eq("kind", "exercise_answer")
-    .filter("metadata->>evidence_key", "eq", input.evidenceKey)
   if (updError) return { ok: false, box: null, error: updError.message }
 
   return rebuildMastery(sb, input.userId, input.subject, input.topic)

@@ -51,6 +51,18 @@ export const pendingQuestionSchema = z.object({
    * figuras cai na prova?"). A resposta não é evidência: vira FOCO.
    */
   kind: z.enum(["diagnostic", "exercise", "simulation", "scope"]).default("diagnostic"),
+  /**
+   * Resposta que ficou INCONCLUSIVA na avaliação (ambígua, ou o avaliador
+   * se contradisse). Nenhuma evidência foi gravada; o tutor pediu um
+   * esclarecimento e a próxima fala é julgada junto com esta.
+   */
+  priorAnswer: z.string().max(2000).nullable().default(null),
+  /**
+   * GABARITO CEGO, cifrado (lib/adaptive/answer-key-store.ts): resolvido sem
+   * ver a resposta do aluno, logo depois que a pergunta foi exibida. Nunca
+   * em texto claro — o aluno consegue ler esta linha.
+   */
+  answerKeySealed: z.string().max(12000).nullable().default(null),
 })
 
 /** Última avaliação feita pelo servidor — base da autocorreção. */
@@ -70,6 +82,21 @@ export const lastEvaluatedSchema = z.object({
     )
     .max(12)
     .default([]),
+  /**
+   * Escada de dificuldade e sequência de acertos ANTES desta avaliação. Se a
+   * correção for revertida (princípio 7), a escada volta a este ponto e é
+   * reaplicada com o veredito certo — o aluno não fica um nível abaixo por
+   * erro do tutor.
+   */
+  /** Gabarito cego (cifrado) da questão avaliada — base da contestação. */
+  answerKeySealed: z.string().max(12000).nullable().default(null),
+  prior: z
+    .object({
+      difficulty: z.record(z.string(), z.number().int().min(1).max(5)).default({}),
+      streak: z.record(z.string(), z.number().int().min(0)).default({}),
+    })
+    .nullable()
+    .default(null),
 })
 
 export const threadStateSchema = z.object({
@@ -298,4 +325,20 @@ export async function threadOwner(threadId: string): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+/**
+ * Anexa o gabarito cego à questão PENDENTE — só se ela ainda for a mesma.
+ * Roda depois da resposta (fora do caminho crítico); se o aluno já respondeu
+ * e a pendência mudou, não escreve nada.
+ */
+export async function attachAnswerKey(
+  threadId: string,
+  userId: string,
+  question: string,
+  sealed: string,
+): Promise<boolean> {
+  const { state, rowId } = await loadThreadState(threadId, userId)
+  if (!state.pending || state.pending.question !== question) return false
+  return saveThreadState(threadId, userId, { ...state, pending: { ...state.pending, answerKeySealed: sealed } }, rowId)
 }

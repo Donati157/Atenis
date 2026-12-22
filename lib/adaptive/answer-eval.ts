@@ -60,10 +60,167 @@ export const answerVerdictSchema = z.object({
   kind: z.enum(["answered", "not_an_answer"]).default("not_an_answer"),
   /** Um item por questão respondida. Diagnóstico e exercício: em geral 1. */
   items: z.array(answerItemSchema).max(12).default([]),
+  /**
+   * A resposta do aluno é AMBÍGUA demais para julgar (ex.: nomeou duas
+   * figuras diferentes, ou a frase admite duas leituras opostas). Não é a
+   * "confiança" do modelo: é o pedido de uma pergunta de esclarecimento.
+   * Usado só na direção conservadora — segura a evidência, nunca a cria.
+   */
+  needsClarification: z.boolean().default(false),
+  clarifyingQuestion: z.string().max(300).default(""),
 })
+
+/**
+ * Esquema ENVIADO ao modelo: saída estrita (todos os campos obrigatórios, sem
+ * limites que o modo estrito rejeita). Medido (dez/2026): sem `strict`, o
+ * `@ai-sdk/openai` 2.x trata o esquema como sugestão — campo faltando ou JSON
+ * quebrado. Os limites são aplicados DEPOIS, por `answerVerdictSchema`.
+ */
+export const judgeModelSchema = z.object({
+  solution: z.string(),
+  finalAnswer: z.string(),
+  kind: z.enum(["answered", "not_an_answer"]),
+  items: z.array(
+    z.object({
+      comparison: z.string(),
+      skillIndex: z.number().int().nullable(),
+      verdict: z.enum(["correct", "partial", "incorrect"]),
+      errorType: z.enum(ERROR_TYPES).nullable(),
+    }),
+  ),
+  needsClarification: z.boolean(),
+  clarifyingQuestion: z.string(),
+})
+
+/** Saída do modelo → veredito dentro dos limites (corta, nunca rejeita). */
+export function normalizeJudgeOutput(raw: z.infer<typeof judgeModelSchema>): AnswerVerdict {
+  return answerVerdictSchema.parse({
+    solution: raw.solution.slice(0, 800),
+    finalAnswer: raw.finalAnswer.slice(0, 120),
+    kind: raw.kind,
+    items: raw.items.slice(0, 12).map((it) => ({
+      comparison: it.comparison.slice(0, 300),
+      skillIndex: it.skillIndex != null && it.skillIndex >= 0 ? it.skillIndex : null,
+      verdict: it.verdict,
+      errorType: it.verdict === "correct" ? null : it.errorType,
+    })),
+    needsClarification: raw.needsClarification,
+    clarifyingQuestion: raw.clarifyingQuestion.slice(0, 300),
+  })
+}
 
 export type AnswerItem = z.infer<typeof answerItemSchema>
 export type AnswerVerdict = z.infer<typeof answerVerdictSchema>
+
+// ─── GABARITO CEGO ────────────────────────────────────────────────────────
+//
+// Medido (dez/2026, conjunto de referência): o avaliador é ANCORADO pela
+// resposta do aluno. Diante de "A chuva caiu a tarde inteira sobre a cidade"
+// (frase literal) e da resposta "personificação", o gpt-4.1 escreveu na
+// própria solução "o recurso é a personificação" e aceitou — 3 de 3 vezes; o
+// gpt-4o-mini também. Ele lê a resposta antes de resolver. A correção é
+// estrutural: o gabarito é resolvido SEM a resposta do aluno, logo depois que
+// a pergunta é exibida (fora do caminho crítico), e o julgamento compara com
+// ele. O gabarito é interno: nunca é exibido ao aluno.
+
+/** Limites por chamada — com a nova tentativa, cabem no maxDuration de 60 s. */
+export const JUDGE_TIMEOUT_MS = 15_000
+export const KEY_TIMEOUT_MS = 25_000
+
+export const answerKeyModelSchema = z.object({
+  items: z.array(
+    z.object({ requirements: z.array(z.string()), solution: z.string(), finalAnswer: z.string(), notEnough: z.string() }),
+  ),
+})
+export const answerKeySchema = z.object({
+  items: z
+    .array(
+      z.object({
+        /** Cada coisa que a pergunta pede (identificar, justificar, dar exemplo…). */
+        requirements: z.array(z.string().max(160)).max(6).default([]),
+        solution: z.string().max(800).default(""),
+        finalAnswer: z.string().max(160).default(""),
+        /** Respostas comuns que parecem certas mas trocam o conceito (princípio 24). */
+        notEnough: z.string().max(300).default(""),
+      }),
+    )
+    .max(12)
+    .default([]),
+})
+export type AnswerKey = z.infer<typeof answerKeySchema>
+
+export async function solveReference(args: {
+  model: LanguageModel
+  providerOptions?: Record<string, Record<string, unknown>>
+  question: string
+  excerpts?: string[]
+  onUsage?: (u: { inputTokens: number; outputTokens: number; reasoningTokens: number }) => void
+}): Promise<AnswerKey | null> {
+  const asked = citedExcerpts(args.question, args.excerpts ?? [])
+  const material =
+    asked.length > 0 ? `\n\nTrecho(s) do material citados na pergunta:\n${asked.map((e) => `- "${e}"`).join("\n")}` : ""
+  const attempt = async () => {
+    const { object, usage } = await generateObject({
+      model: args.model,
+      schema: answerKeyModelSchema,
+      // Roda fora do caminho crítico, mas não pode pendurar a função.
+      abortSignal: AbortSignal.timeout(KEY_TIMEOUT_MS),
+      providerOptions: {
+        ...(args.providerOptions ?? {}),
+        openai: { ...(args.providerOptions?.openai ?? {}), strictJsonSchema: true },
+      },
+      system: `Você é um professor resolvendo a questão abaixo para montar o GABARITO. Não há resposta de aluno: resolva você mesmo, com rigor.
+
+QUESTÃO (é o final do texto abaixo; se houver várias questões numeradas, resolva cada uma, na ordem):
+${args.question.slice(-4000)}${material}
+
+Regras:
+- "requirements": leia o ENUNCIADO palavra por palavra e liste CADA coisa que ele pede, uma por item ("citar os três estados", "dar um exemplo de cada", "calcular a média", "dizer se foi aprovado", "identificar o recurso", "justificar"). Pergunta de uma coisa só → um item.
+- "solution": a resolução em poucas linhas, conferindo as contas.
+- "finalAnswer": só a resposta final, curta ("x = 4", "R$ 55", "2 mol", "metáfora", "ironia").
+- Recurso/figura de linguagem: leia o trecho LITERALMENTE antes de procurar figura. Se o trecho está em sentido literal (uma ação comum, descrita como acontece), finalAnswer = "nenhuma figura (sentido literal)". Não atribua figura a verbo de uso comum ("a chuva caiu", "o sol nasceu").
+- Pergunta aberta (definição, explicação, interpretação): finalAnswer é o MÍNIMO ESSENCIAL que uma resposta de aluno precisa ter para estar certa — não a resposta mais completa possível. Detalhes extras (exemplos, nomes técnicos que a pergunta não pediu) não entram no mínimo.
+- "notEnough": respostas curtas comuns que PARECEM certas mas trocam o conceito por um termo do dia a dia que faria o aluno errar a prova (ex.: "porque é mais leve" quando o conceito é densidade, não peso; "o calor sobe" quando é a convecção do ar quente). Só imprecisão que muda o conceito — diferença de palavra que não muda nada NÃO entra. Vazio ("") se não houver.
+- Se a pergunta pede mais de uma coisa (calcular E concluir, identificar E justificar), liste todas no finalAnswer SEPARADAS POR ";" (ex.: "média 8; aprovado").`,
+      prompt: "Resolva.",
+    })
+    args.onUsage?.({
+      inputTokens: usage?.inputTokens ?? 0,
+      outputTokens: usage?.outputTokens ?? 0,
+      reasoningTokens: usage?.reasoningTokens ?? 0,
+    })
+    const key = answerKeySchema.parse({
+      items: (object as z.infer<typeof answerKeyModelSchema>).items.slice(0, 12).map((i) => ({
+        requirements: i.requirements.slice(0, 6).map((r) => r.slice(0, 160)),
+        solution: i.solution.slice(0, 800),
+        finalAnswer: i.finalAnswer.slice(0, 160),
+        notEnough: i.notEnough.slice(0, 300),
+      })),
+    })
+    return key.items.length > 0 ? key : null
+  }
+  try {
+    return await attempt()
+  } catch {
+    try {
+      return await attempt()
+    } catch {
+      return null
+    }
+  }
+}
+
+/** O gabarito como texto para o avaliador. */
+export function answerKeyPrompt(key: AnswerKey | null | undefined): string {
+  if (!key || key.items.length === 0) return ""
+  const lines = key.items.map((it, i) => {
+    const req = it.requirements.length > 1 ? ` [A PERGUNTA PEDE ${it.requirements.length} COISAS: ${it.requirements.map((r, j) => `(${j + 1}) ${r}`).join("; ")} — faltou alguma → partial]` : ""
+    const base = `${it.finalAnswer} — ${it.solution}${req}${it.notEnough ? ` [NÃO BASTA (troca o conceito → partial ou incorrect): ${it.notEnough}]` : ""}`
+    return key.items.length > 1 ? `Q${i + 1}: ${base}` : base
+  })
+  return `\n\nGABARITO DE REFERÊNCIA (resolvido por um professor SEM ver a resposta do aluno):\n${lines.join("\n")}\nJulgue a resposta do aluno CONTRA este gabarito. Não reescreva a solução a partir do que o aluno disse. Só divirja do gabarito se ele estiver claramente errado — e então explique em "solution".
+O gabarito diz o ESSENCIAL, não as palavras exigidas: resposta com outras palavras, mais simples ou informal, que contém o essencial é correct — não partial por faltar detalhe que a pergunta não pediu.`
+}
 
 export interface EvaluateAnswerArgs {
   model: LanguageModel
@@ -82,6 +239,19 @@ export interface EvaluateAnswerArgs {
    * argumento dele e o veredito anterior.
    */
   contest?: { argument: string; previous: string }
+  /** Gabarito resolvido sem ver a resposta do aluno (quando disponível). */
+  answerKey?: AnswerKey | null
+  /** Opções do provedor (esforço de raciocínio etc.) — vêm da config do servidor. */
+  providerOptions?: Record<string, Record<string, unknown>>
+  /**
+   * Conferência numérica que PROMOVE incorrect→correct. Desligada quando há
+   * um segundo avaliador: aí número igual + "incorrect" é contradição e
+   * escala, em vez de virar acerto (a solução do próprio avaliador pode
+   * estar errada — e o aluno, igualmente errado, ganharia domínio falso).
+   */
+  reconcile?: boolean
+  /** Medição: tokens gastos em cada chamada (relatório de custo). */
+  onUsage?: (u: { inputTokens: number; outputTokens: number; reasoningTokens: number }) => void
 }
 
 const foldText = (t: string) =>
@@ -106,13 +276,14 @@ const RULES = `Antes de julgar: em "solution", resolva VOCÊ MESMO o que estava 
 Regras de julgamento:
 - Avalie o RACIOCÍNIO demonstrado, não a forma. Resposta semanticamente equivalente ao esperado é CORRECT, mesmo com outras palavras.
 - NÃO penalize linguagem informal, mistura de português e inglês, gírias ou pequenos erros de escrita que não alteram o conceito.
-- "partial" = acertou o essencial mas faltou parte (ex.: identificou e não justificou quando a justificativa era pedida).
+- "partial" = acertou o essencial mas faltou parte (ex.: identificou e não justificou quando a justificativa era pedida; a pergunta pedia DUAS coisas — calcular E concluir — e o aluno fez só uma).
 - "incorrect" = errou o essencial.
 - errorType (só quando não for correct): CONCEPTUAL (não entendeu o conceito), CALCULATION (conta/álgebra), READING (leu errado o enunciado), VOCABULARY (travou no termo), DISTRACTION (sabia e escorregou), INCOMPLETE (começou certo e parou).
 - TENTATIVA ERRADA É RESPOSTA. Se o aluno tentou responder — mesmo nomeando o conceito errado, mesmo vago, mesmo com justificativa que não serve para ESTE caso — kind = "answered" e verdict = "incorrect". Exemplo: o aluno nomeia um recurso que NÃO está no trecho, com uma justificativa genérica → answered, incorrect (ele tentou; errou). Mas confira SEMPRE contra o trecho: se o que ele nomeou de fato está lá, a resposta está certa, mesmo que você esperasse outro recurso. Resposta errada é justamente a evidência que mostra a lacuna: descartá-la deixaria o aluno sem correção.
 - Questão deixada em branco ou com "não sei" (num simulado, por exemplo): verdict "incorrect" e errorType null — não houve tentativa, então não há tipo de erro para diagnosticar. Nunca invente um tipo de erro (como CALCULATION) para quem não tentou.
 - Uma resposta só "sim"/"não" é "answered" APENAS se a pergunta for de sim/não.
-- "not_an_answer" SOMENTE quando o aluno claramente NÃO tentou responder: mudou de assunto, pediu outra coisa ("me dá um simulado"), fez uma pergunta ao tutor, ou só disse "ok"/"entendi"/"vamos". Na dúvida entre tentativa errada e não-resposta, é tentativa errada.`
+- "not_an_answer" SOMENTE quando o aluno claramente NÃO tentou responder: mudou de assunto, pediu outra coisa ("me dá um simulado"), fez uma pergunta ao tutor, ou só disse "ok"/"entendi"/"vamos". Na dúvida entre tentativa errada e não-resposta, é tentativa errada.
+- needsClarification = true SOMENTE quando a resposta é AMBÍGUA a ponto de não dar para julgar com justiça (ex.: nomeou dois recursos diferentes sem escolher um; a frase admite duas leituras opostas). Aí escreva em clarifyingQuestion UMA pergunta curta e específica que resolva a ambiguidade, sem dar a resposta. Resposta simplesmente errada NÃO é ambígua. Nos demais casos: false e clarifyingQuestion vazio.`
 
 export async function evaluateAnswer(args: EvaluateAnswerArgs): Promise<AnswerVerdict | null> {
   const skills = args.skills ?? []
@@ -148,24 +319,36 @@ Reavalie a RESPOSTA ORIGINAL com rigor e honestidade. Se ela estava correta — 
     : ""
 
   const attempt = async () => {
-    const { object } = await generateObject({
+    const { object: raw, usage } = await generateObject({
       model: args.model,
-      schema: answerVerdictSchema,
+      schema: judgeModelSchema,
+      // Medido (dez/2026): sem limite, uma chamada pendurada segurava o turno
+      // do aluno até o maxDuration (60 s) da função matar a resposta.
+      abortSignal: AbortSignal.timeout(JUDGE_TIMEOUT_MS),
+      providerOptions: {
+        ...(args.providerOptions ?? {}),
+        openai: { ...(args.providerOptions?.openai ?? {}), strictJsonSchema: true },
+      },
       system: `Você julga a resposta de um aluno. Você NÃO ensina, NÃO explica e NÃO corrige — apenas classifica.
 
 O QUE ESTAVA PEDIDO AO ALUNO:
 ${args.question.slice(-4000)}
 
 RESPOSTA DO ALUNO:
-${args.answer.slice(0, 2000)}${skillList}${material}${contest}
+${args.answer.slice(0, 2000)}${skillList}${material}${answerKeyPrompt(args.answerKey)}${contest}
 
 ${RULES}
 - Se o pedido tinha VÁRIAS questões numeradas (simulado), devolva UM item por questão que o aluno respondeu, na ordem.`,
       prompt: "Classifique conforme as regras.",
     })
+    args.onUsage?.({
+      inputTokens: usage?.inputTokens ?? 0,
+      outputTokens: usage?.outputTokens ?? 0,
+      reasoningTokens: usage?.reasoningTokens ?? 0,
+    })
+    const object = normalizeJudgeOutput(raw as z.infer<typeof judgeModelSchema>)
     // Índice fora da lista vira null — nunca um tópico inventado.
-    return reconcileNumeric(
-      {
+    const out = {
         ...object,
         items: object.items.map((it) => ({
           ...it,
@@ -174,9 +357,8 @@ ${RULES}
               ? it.skillIndex
               : (args.expectedSkillIndex ?? null),
         })),
-      },
-      args.answer,
-    )
+      }
+    return args.reconcile === false ? out : reconcileNumeric(out, args.answer)
   }
 
   try {
