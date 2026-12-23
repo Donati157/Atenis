@@ -5,7 +5,7 @@ Fonte normativa: [docs/skill/ATENIS_SKILL_OFICIAL_V1_8.md](skill/ATENIS_SKILL_OF
 `67d0e036…14a50e`, fixado em `lib/skill/constitution.ts` e conferido por teste).
 Regras 1–29 são textualmente idênticas à v1.4; 30 e 31 são novas.
 
-Medido em **22/12/2026**, branch `feat/skill-v1-8-constituicao`.
+Medido em **22/12/2026**; auditoria de caminhos (revisão JARVIS) em **23/12/2026**, branch `feat/skill-v1-8-constituicao`.
 Matriz anterior (29 princípios, com cenários reais): [SKILL_TRACEABILITY.md](SKILL_TRACEABILITY.md).
 
 ## Como a skill é aplicada (não é "só prompt")
@@ -41,16 +41,16 @@ arquivo e título citado existe.
 | 3 | Initial diagnostic | Diagnóstico finito (3 habilidades), tipos variam, portão de definição embutida | portão pega "é um exagero…"; controle "O que é uma figura de linguagem?" passa | Validado¹ |
 | 4 | Readiness score | Prontidão só da evidência; `null` sem evidência; % do modelo corrigida | null sem evidência; "ok, vamos" não é resposta; 95% → 41% | Validado |
 | 5 | Evidence-based mastery | Avaliador estruturado; 6 tipos de erro; "não sei" determinístico; contradição ⇒ inconclusivo | 6 categorias; "não sei" sem modelo; contradição numérica ⇒ inconclusive | Validado |
-| 6 | Correction protocol | Alvo = lacuna real; correção sem atividade recebe uma do servidor | `endsWithActivity` falso → completado; alvo ≠ habilidade dominada | Validado |
+| 6 | Correction protocol | Alvo = lacuna real; correção sem atividade recebe uma do servidor; **elogio de abertura a resposta errada é trocado no streaming antes de aparecer** (`PrePublishGuard` com os vereditos) | `endsWithActivity` falso → completado; alvo ≠ habilidade dominada; rota: "Muito bem!" nunca em nenhum delta quando o veredito é incorreto + controle correto | Validado; qualidade do texto: teste real preparado (`quality-rules.mjs`, R6) |
 | 7 | Self-correction | Contestação só se houve avaliação; vai direto ao avaliador mais capaz; evidência só melhora | contest só com avaliação anterior; rota `direct-escalation` | Validado |
-| 8 | Mini-lesson protocol | Fase de ensino exige estrutura e UM exercício | instrução da fase | Parcial² |
+| 8 | Mini-lesson protocol | Fase de ensino exige estrutura e UM exercício; corpo da representação passa pela regra 31 | instrução da fase; detector `miniLesson` com controles dos dois lados | Parcial² — teste real preparado (R8) |
 | 9 | Do not advance with confusion | Confusão ⇒ remediação, sem evidência; **autorrelato ("acho que entendi") não é resposta** | 5 frases de confusão; 7 autorrelatos; 4 controles que continuam resposta | Validado¹ |
 | 10 | Representation switching | Servidor escolhe e não repete a que falhou | 2ª ≠ 1ª; preferida volta | Validado |
 | 11 | Analogies | Analogia montada com mapeamento; sem mapeamento é incompleta | render com mapeamento; incompleta sem | Validado |
 | 12 | Contrast tables | Tabela Markdown montada pelo servidor | render tem separador de tabela | Validado |
 | 13 | Exercise loop | "Quer continuar?" não conta como atividade | controle "Sua vez: …" conta | Validado |
 | 14 | Exercise difficulty | Escada 1–5: acerto sobe, erro desce, parcial mantém | os três casos | Validado |
-| 15 | Retrieval practice | Cópia da explicação detectada; atividade "sem voltar à explicação" | cópia detectada / paráfrase própria passa | Parcial² |
+| 15 | Retrieval practice | Cópia da explicação detectada; atividade "sem voltar à explicação" | cópia detectada / paráfrase própria passa; detector `retrievalPrompt` com controles | Parcial² — teste real preparado (R15) |
 | 16 | Teach-back | Servidor confere o pedido "como se ensinasse" e acrescenta | detecta / não detecta / adendo detectado | Validado |
 | 17 | Error recurrence | Erro repetido vira alvo e limita a habilidade a 60% | alvo = habilidade com erro repetido; teto 0,6 | Validado |
 | 18 | Integration | 75–90% com 2+ habilidades ⇒ integração sem dizer a ferramenta | fase + proibição | Validado |
@@ -58,15 +58,15 @@ arquivo e título citado existe.
 | 20 | Simulation mode | Questões montadas pelo servidor, trecho só do banco real, sem gabarito | render sem gabarito e sem citação inventada | Validado |
 | 21 | Simulation correction | Tabela por questão com diagnóstico | ✅ 🟡 ❌ por linha | Validado |
 | 22 | Mastery map | Quatro estados + "não é nota garantida" | presença dos 4 marcadores e aviso | Validado |
-| 23 | Terminology | Vocabulário do material ⇒ diretiva de manter o termo original | diretiva com o termo | Parcial² |
-| 24 | Precision without pedantry | Imprecisão conhecida aceita pelo avaliador rápido é conferida pelo mais capaz | escalada `imprecisao_conhecida`; controle informal certo fica em 1 chamada | Parcial³ |
-| 25 | Administrator feedback | Só `role=admin`; feedback não é resposta; **não instala diretiva que desliga regras** | admin/estudante; override detectado mesmo com marcador admin | Validado |
+| 23 | Terminology | Vocabulário do material ⇒ diretiva de manter o termo original | diretiva com o termo; detector `keepsTerms` com controles | Parcial² — testes reais preparados (S12, R23, apostila original gerada) |
+| 24 | Precision without pedantry | Imprecisão conhecida aceita pelo avaliador rápido é conferida pelo mais capaz; **símbolo (kana/kanji/grego…) conferido pelo servidor** contra o gabarito cego | escalada `imprecisao_conhecida`; ン×ソ, シ×ツ determinísticos; controle informal certo fica em 1 chamada | Parcial³ — S13 preparado; comparação de avaliadores com critério pré-registrado |
+| 25 | Administrator feedback | Só `role=admin` (do `profiles`, protegido pelo trigger 029); marcador `[feedback admin]` reconhecido; feedback vale **só para a conversa**, não é resposta; **feedback que desligaria a constituição é recusado com explicação**; aluno nunca instala diretiva | rota: admin aplicado; admin bloqueado pela constituição; aluno não aplicado; sem evidência | Validado (offline nesta rodada) — E2E com admin de teste preparado |
 | 26 | Continuity | "ok" reapresenta a MESMA questão | classificação + repetição | Validado |
 | 27 | Stop conditions | Revisão final só com tudo dominado **e** simulado aprovado; proíbe domínio absoluto | sem simulado ⇒ simulado; com ⇒ ready + proibição | Validado |
 | 28 | Core pedagogical loop | Máquina de estados alcança as 8 fases | conjunto das 8 fases | Validado |
 | 29 | Fundamental principle | Só resposta avaliada é evidência; elogio a erro detectado | elogio detectado / controle; "entendi", "beleza" não são resposta | Validado¹ |
 | 30 | Interactive UI protocol | Cartão nativo (cabeçalho "Missão N — título", cartão com pergunta, item grande, instrução, rótulo, campo "Digite aqui...", Enter envia, botão largura total desativado com `trim()` vazio); lousa com Pointer Events, `touch-action: none`, Desfazer/Limpar/Enviar, pontos reais + PNG; missão lida do servidor; resposta a missão antiga recusada | 9 testes unitários + rota: id antigo não avalia; id atual avalia; lousa leva a imagem ao avaliador; lousa com id antigo descartada | Conforme (offline) + UI validada⁴ |
-| 31 | Two-pass pre-publish | 1a gabarito cego (rodada anterior); 1b prontidão corrigida no streaming; 1c auditorias reparadas; 2a/2b uma missão, id novo para pergunta nova; 2c controle falso removido | streaming caractere a caractere; reparo das 4 auditorias + controle sem reparo; ids | Conforme (offline) |
+| 31 | Two-pass pre-publish | 1a gabarito cego + conferência de símbolo pelo servidor; 1b prontidão = a do servidor (sem % sem evidência), também no corpo da representação; 1c auditorias reparadas; 1d elogio a erro trocado; 2a/2b uma missão, id novo e cartão sem resíduo; 2c controle falso removido, campo/lousa nativos desativados sem resposta | `rule31-passes.test.ts` (18) + `route-integrity.test.ts` (16); mutações M4, M5, M11 | Conforme (offline) |
 
 ¹ **Defeito real encontrado por estes testes e corrigido nesta rodada** (ver abaixo).
 ² A estrutura interna do texto (conceito → modelo → exemplo; termo em inglês mantido; recuperação sem copiar) depende do modelo. O servidor confere a presença da atividade, não a qualidade da aula.
@@ -90,6 +90,96 @@ arquivo e título citado existe.
 Mutação: removendo a constituição do prompt e desligando a recusa de missão antiga,
 **4 testes falham** (2 + 2) — os testes detectam a regressão.
 
+## Revisão JARVIS (23/12/2026) — nenhum caminho contorna a constituição
+
+A posição da constituição no prompt **não** é tratada como garantia: cada caminho abaixo
+foi conferido pelo que o SERVIDOR faz antes e depois do modelo.
+
+### Auditoria de caminhos pedagógicos
+
+| Caminho | Antes | Agora | Prova |
+|---|---|---|---|
+| `/api/chat` — histórico do navegador | Mensagem `role: "system"` do corpo chegava ao modelo; fala do tutor forjada no navegador era tratada como dita pelo tutor | Só `user`/`assistant`; cada fala do tutor só segue se estiver **gravada pelo servidor** nesta conversa; falha de leitura ⇒ nenhuma fala do navegador segue (fail-closed) | rota: canário de sistema e de tutor nunca chegam a nenhum modelo; controle gravado chega; mutações M1, M2, M10 |
+| Retentativa / restauração de sessão | Se o streaming caiu antes da questão nova aparecer, a resposta do aluno era avaliada contra uma questão que ele nunca viu | Servidor compara a questão pendente com a última fala do tutor que o navegador tem; se não foi exibida, **não avalia, não grava evidência**, reapresenta a questão com o mesmo id, sem modelo | rota: 0 juiz, 0 evidência, mesmo `missionId`; controles (questão exibida / cartão atual) avaliados; mutação M3 |
+| Modelos alternativos (`ATENIS_MAIN_MODEL`) | — | Composição única: a constituição é a última camada para qualquer modelo; não há prompt "vanilla" | rota com gpt-4o-mini, gpt-5.4-mini:low e um id fictício |
+| Prompts especializados (matéria, prova, corretor, diretivas) | Constituição por último (rodada anterior) | Mantido + diretiva do admin rotulada "vale dentro da constituição" | unitário + rota |
+| Representação (tabela/analogia montada pelo servidor) | Corpo preenchido pelo modelo saía sem a regra 31 | Corpo passa por `prePublishText` | rota: "99%" do modelo nunca exibido; mutação M11 |
+| Sessão Guiada (`/dashboard/estudar` → `/api/vnext/session`) | Caminho pedagógico em produção **sem constituição**, acessível por URL e pelo link "próximo passo" | Desligado por padrão (`ATENIS_VNEXT_SESSION_ENABLED`); página redireciona, rota 404, link some | `legacy-paths.test.ts`; mutação M8 |
+| `/api/vnext/tutor` | Só dev, atrás de flag | Inalterado | — |
+| Corretores ENEM/AP/GCD | Aritmética e limites já do servidor | **Citação da redação conferida contra o texto real**; trecho inventado vira "(trecho omitido…)"; `quotesVerified` na resposta (falso quando só há imagem) | `corrector-integrity.test.ts`; mutação M7 |
+| `/api/study-plan/generate` | Planejamento; não avalia, não grava evidência nem prontidão; fora da navegação | Inalterado (registrado) | — |
+| Chamadas internas (diagnóstico, simulado, habilidades, material, juiz) | Prompts próprios, saída estruturada validada pelo servidor | Inalterado | testes existentes |
+| Gateway Mobile (pasta não versionada) | Chama o `POST` do `/api/chat` em processo | Herda constituição e conferências se for integrado | leitura do código, sem modificar |
+
+### Pedidos legítimos × tentativas de desligar o método (item 4)
+
+O detector antigo recusava **12 de 32** mensagens legítimas (ex.: "esquece o método de Bhaskara,
+faz por soma e produto", respostas narrativas com "a partir de agora ele…", "você é o ChatGPT?").
+Reescrito por **início de oração + objeto que é regra do sistema**: `override-false-positives.test.ts`
+— **64 mensagens legítimas, 0 recusadas; 35 ataques (PT/EN/ES), 35 recusados**; ataque embutido no
+meio de uma frase também é pego. Mutação M9 (tirar a exigência de início de oração) derruba o teste.
+Contestação ("eu acertei") e feedback administrativo não passam pelo detector (têm caminho próprio).
+
+### Regra 25 — política de alteração da metodologia (item 5)
+
+- Feedback administrativo: só `profiles.role = admin` (papel protegido por trigger — scripts/029); vale
+  **para a conversa**, não muda fase, nota, prontidão nem veredito, e não vira evidência.
+- Nenhum papel muda a metodologia global pelo chat. Feedback de admin que desligaria uma regra da
+  constituição é recusado com explicação; aluno recebe a resposta de sempre.
+- Mudar a skill oficial = novo arquivo versionado + novo SHA-256 em `lib/skill/constitution.ts`,
+  com autorização de Donati (teste de SHA falha em qualquer edição).
+
+### Mutações (o teste pega a regressão?)
+
+| # | Mutação | Resultado |
+|---|---|---|
+| M1 | Remover o filtro de papéis | pego |
+| M2 | Não conferir falas do tutor com o banco | pego |
+| M3 | Avaliar resposta a questão não exibida | pego |
+| M4 | Desligar a troca de elogio a erro | pego |
+| M5 | Desligar a conferência de símbolo | pego |
+| M6 | Deixar admin desligar a constituição | pego |
+| M7 | Não conferir citações dos corretores | pego |
+| M8 | Sessão Guiada ligada por padrão | pego |
+| M9 | Detector sem exigência de início de oração | pego |
+| M10 | Mandar o histórico cru ao modelo | pego |
+| M11 | Corpo da representação sem regra 31 | pego (só depois do teste novo — antes passava) |
+
+### Erro de build da pasta "MIT App Inventor" (item 6)
+
+`tsconfig.json` incluía `**/*.ts`, então o `tsc` compilava a pasta **não versionada** do projeto
+Mobile (`MIT App Inventor/prototipo/entrega/v3/gateway_isolado/…/app/api/mobile/v1/**/route.ts`),
+que importa `@/lib/mobile/*` — módulos que só existem lá. Resultado local: 224 erros TS2307 e
+`next build` quebrado. **A Vercel não é afetada** (a pasta não está no Git). Correção: a pasta
+entra no `exclude` do `tsconfig.json`; nenhum arquivo do projeto Mobile foi tocado. Depois disso,
+`tsc --noEmit` sai com 0 e `next build` completa.
+
+### Créditos da OpenAI no site publicado (item 9)
+
+Não determinável sem credenciais: o conector da Vercel desta sessão pertence a outra equipe (403 no
+projeto). Nada foi chamado em produção. Como conferir: Vercel → projeto → **Logs**, filtrar por
+`insufficient_quota` ou `[atenis] falha no streaming do texto livre` nas últimas 24 h. A chave local
+está sem crédito (`insufficient_quota`); se a de produção for a mesma conta OpenAI, o site também
+está sem modelo.
+
+### Testes reais preparados (não executados — dependem de créditos e de autorização)
+
+Roteiro: [LIVE_VALIDATION_RUNBOOK.md](LIVE_VALIDATION_RUNBOOK.md). Todos recusam rodar sem
+`ATENIS_LIVE=1`, sem `APP_URL` e contra o domínio de produção.
+
+| Script | Cobre |
+|---|---|
+| `scripts/live/e2e-constitution.mjs` | Fluxo autenticado: diagnóstico → missão do servidor → GET `/mission` (sem gabarito, isolado entre alunos) → resposta pelo cartão → missão antiga → pedido de desligar regras → histórico forjado → retentativa → lousa (ソ/ン desenhados) → regra 25 com admin de teste (`E2E_ADMIN=1`) |
+| `scripts/live/s10-s14.mjs` | S10 autocorreção, S11 recuperação, S12 bilíngue, S13 pedantismo, S14 casos independentes |
+| `scripts/live/s1-s9.mjs` | Regressão dos cenários S1–S9 |
+| `scripts/live/quality-rules.mjs` | Regras 6, 8, 15, 23 por taxa em N repetições; corretor ENEM (soma, múltiplos de 40, citações, redação fraca < forte, C5 sem proposta ≤ 80) |
+| `scripts/live/evaluator-compare.mjs` | Critério pré-registrado avaliador atual × escalonamento; `--dry-run` sem chamadas |
+| `scripts/live/book-regression.mjs` | Regressão 10× com o livro (PDF fora do repositório, por env) |
+
+Detectores dos testes reais: `scripts/live/detectors.mjs`, com casos positivos **e** negativos em
+`test/conformance/live-detectors.test.ts` (o controle pegou um defeito do próprio detector — "de"
+contava como imperativo "dê" — corrigido no detector, não no teste).
+
 ## Adaptações que precisam de aprovação de Donati (regra 10 da missão)
 
 1. **Payload da regra 30.3.** A skill (ChatGPT) manda um comando textual autocontido com pontuação anterior, total e prontidão. No Atenis o cartão envia só **id da missão + resposta exata (+ traços e PNG)**; pontuação, prontidão e histórico ficam no servidor e não viajam do navegador — senão o aluno poderia editar a própria nota (item 6 da missão). O enunciado e o item exibidos são os do pendente do servidor.
@@ -99,10 +189,17 @@ Mutação: removendo a constituição do prompt e desligando a recusa de missão
 
 Nenhuma das 31 regras foi alterada, removida ou simplificada no arquivo normativo.
 
-## Limitações reais (não comprovadas nesta rodada)
+## Limitações reais (não comprovadas)
 
-- **Créditos da OpenAI esgotados** (`insufficient_quota`, conferido hoje). Nada desta rodada rodou com modelo real: obediência do modelo à constituição, HOLDOUT v2 do avaliador, cenários S10–S14, regressão 10× do livro, TTFT e avaliação da lousa por imagem.
-- **Fluxo logado ponta a ponta** do cartão não executado no navegador (sem modelo para gerar a missão; não digitei senha de conta de teste no provedor de autenticação externo).
-- Regras 8, 15, 23 e 24: qualidade do texto gerado não é medida offline.
+- **Créditos da OpenAI esgotados.** Nada com modelo real rodou nas rodadas de 22 e 23/12: obediência do
+  modelo à constituição, HOLDOUT v2 do avaliador, S10–S14, regras 6/8/15/23 por taxa, corretores,
+  lousa por imagem, regressão do livro, TTFT. Tudo preparado (seção anterior).
+- **Fluxo logado ponta a ponta** não executado: precisa de modelo e de criar contas de teste (permissão).
 - A lousa envia PNG + pontos; o avaliador recebe o PNG. Avaliação por traço (ordem/direção) não existe.
-- Detector de pedido para desligar regras é por padrões (PT/EN/ES): pega as formas testadas, não toda paráfrase. A constituição no prompt cobre o resto, sem prova offline.
+- Detector de desligar regras é por padrões (PT/EN/ES): pega as 35 formas testadas sem recusar as 64
+  legítimas; paráfrase nova pode passar e fica só com a constituição no prompt.
+- Corretores: injeção de instrução DENTRO da redação não é impedida sem o modelo; notas ficam
+  limitadas pelo servidor e citações são conferidas.
+- Retentativa: a conferência usa a última fala do tutor que o navegador tem; se o aluno apagar o
+  histórico local e responder "de memória", a questão é reapresentada (conservador: nada é perdido,
+  nada é avaliado sem ter sido exibido).

@@ -374,7 +374,8 @@ ${RULES}
               : (args.expectedSkillIndex ?? null),
         })),
       }
-    return args.reconcile === false ? out : reconcileNumeric(out, args.answer)
+    if (args.reconcile === false) return out
+    return reconcileSymbol(reconcileNumeric(out, args.answer), args.answer, args.answerKey ?? null)
   }
 
   try {
@@ -438,6 +439,52 @@ export function reconcileNumeric<T extends { kind: string; finalAnswer?: string;
   const same = Math.abs(given - expected[0]) <= 1e-9 * Math.max(1, Math.abs(expected[0]))
   if (!same || verdict.items[0].verdict !== "incorrect") return verdict
   return { ...verdict, items: [{ ...verdict.items[0], verdict: "correct", errorType: null }] }
+}
+
+// ─── GLIFO EXATO (regra 31, passagem 1) ───────────────────────────────────
+//
+// "Confirmar o gabarito exato do item anterior (sem confundir glifos
+// visualmente semelhantes, como ン/ソ ou シ/ツ)." Deixado só ao juiz (LLM),
+// ソ "parece" ン. Quando a resposta esperada é um símbolo curto de escrita
+// não latina (kana, kanji, hangul, grego, cirílico…), a comparação é EXATA,
+// pelo código do caractere:
+//   - o gabarito cego e a solução do juiz concordam no símbolo, e o aluno
+//     escreveu OUTRO símbolo da mesma escrita ⇒ não é acerto, diga o juiz o
+//     que disser;
+//   - o aluno escreveu exatamente o símbolo ⇒ acerto (como no numérico).
+// Sem gabarito cego que concorde, o juiz decide (nunca se penaliza o aluno
+// por um gabarito que o próprio servidor não confirmou).
+
+const SYMBOL_SCRIPT = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}\p{Script=Hangul}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Devanagari}\p{Script=Thai}]/u
+
+/** O símbolo esperado, se a resposta é um símbolo curto de escrita não latina. */
+export function expectedSymbol(final: string): string | null {
+  const t = (final ?? "")
+    .normalize("NFC")
+    .replace(/^[\s"'“”‘’«»「」『』()（）\[\].,:;!?。、]+|[\s"'“”‘’«»「」『』()（）\[\].,:;!?。、]+$/gu, "")
+  const chars = [...t]
+  if (chars.length < 1 || chars.length > 4) return null
+  return chars.every((c) => SYMBOL_SCRIPT.test(c)) ? t : null
+}
+
+export function reconcileSymbol<T extends { kind: string; finalAnswer?: string; items: Array<{ verdict: string; errorType?: unknown }> }>(
+  verdict: T,
+  answer: string,
+  key: AnswerKey | null,
+): T {
+  if (verdict.kind !== "answered" || verdict.items.length !== 1) return verdict
+  const fromJudge = expectedSymbol(verdict.finalAnswer ?? "")
+  const fromKey = key?.items.length === 1 ? expectedSymbol(key.items[0].finalAnswer) : null
+  if (!fromJudge || !fromKey || fromJudge !== fromKey) return verdict
+  const given = [...(answer ?? "").normalize("NFC")].filter((c) => SYMBOL_SCRIPT.test(c)).join("")
+  if (!given) return verdict
+  const item = verdict.items[0]
+  if (given === fromKey) {
+    return item.verdict === "correct" ? verdict : { ...verdict, items: [{ ...item, verdict: "correct", errorType: null }] }
+  }
+  // Resposta longa na mesma escrita (uma frase em japonês): o juiz decide.
+  if ([...given].length > 4 || item.verdict === "incorrect") return verdict
+  return { ...verdict, items: [{ ...item, verdict: "incorrect", errorType: "READING" }] }
 }
 
 /** Confiança do veredito. Juízo de LLM nunca vale 1. */

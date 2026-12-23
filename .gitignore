@@ -23,3 +23,6 @@ calendario-jose/
 # Soltos
 poster-china.html
 scratchpad/
+
+# Relatórios dos testes reais (podem conter texto gerado e e-mails de contas de teste)
+scripts/live/*.out.json

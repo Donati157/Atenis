@@ -7,6 +7,7 @@
 // a experiência pelo sidebar.
 
 import { redirect } from "next/navigation"
+import { vnextSessionEnabled } from "@/lib/skill/legacy-paths"
 import Link from "next/link"
 import { ArrowLeft } from "lucide-react"
 import { createClient } from "@/lib/supabase/server"
@@ -38,6 +39,10 @@ export default async function EstudarPage({
 }: {
   searchParams: Promise<{ topic?: string; subject?: string }>
 }) {
+  // Sessão Guiada (Runtime vNext) não aplica a constituição da skill v1.8:
+  // desligada por padrão — volta para o chat do Atenis. Ver
+  // lib/skill/legacy-paths.ts.
+  if (!vnextSessionEnabled()) redirect("/dashboard")
   const params = await searchParams
   // Tópico vem da URL. A recomendação adaptativa aponta pra cá com o
   // tópico prioritário (/api/adaptive/next-step devolve o href), então o

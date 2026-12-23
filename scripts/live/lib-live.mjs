@@ -1,0 +1,265 @@
+// Infra comum dos testes REAIS: Supabase real + servidor Next (local ou
+// Preview) + modelo real. Nenhuma credencial pessoal: contas de teste são
+// criadas aqui (Admin API, e-mail @atenis-verify.test) e apagadas no fim.
+//
+// TRAVAS (nada roda por acidente):
+//   - ATENIS_LIVE=1 obrigatório (custa créditos de IA e escreve no banco);
+//   - APP_URL obrigatório; o domínio de PRODUÇÃO é recusado, salvo
+//     ALLOW_PRODUCTION=1 (decisão explícita de Donati);
+//   - .env.local lido da raiz do repositório (nunca impresso).
+// Roteiro completo: docs/LIVE_VALIDATION_RUNBOOK.md
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+
+if (process.env.ATENIS_LIVE !== "1") {
+  console.error("Recusado: defina ATENIS_LIVE=1 (teste real — consome créditos de IA e cria contas de teste).")
+  process.exit(2)
+}
+const PRODUCTION_HOSTS = ["v0-educational-iceberg-site.vercel.app"]
+if (!process.env.APP_URL) {
+  console.error("Recusado: defina APP_URL (ex.: http://localhost:3000 ou a URL do Preview).")
+  process.exit(2)
+}
+if (PRODUCTION_HOSTS.some((h) => process.env.APP_URL.includes(h)) && process.env.ALLOW_PRODUCTION !== "1") {
+  console.error("Recusado: APP_URL aponta para PRODUÇÃO. Use o Preview (ou ALLOW_PRODUCTION=1 com autorização explícita).")
+  process.exit(2)
+}
+
+const ENV_PATH = fileURLToPath(new URL("../../.env.local", import.meta.url))
+export const env = Object.fromEntries(
+  readFileSync(ENV_PATH, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => {
+    const i = l.indexOf("=")
+    return [l.slice(0, i).trim(), l.slice(i + 1).trim()]
+  }),
+)
+export const SB = env.NEXT_PUBLIC_SUPABASE_URL
+export const ANON = env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+export const SRV = env.SUPABASE_SERVICE_ROLE_KEY
+export const REF = SB.replace("https://", "").split(".")[0]
+export const APP = process.env.APP_URL.replace(/\/$/, "")
+export const SH = { apikey: SRV, Authorization: `Bearer ${SRV}`, "Content-Type": "application/json" }
+
+const MARKER = "atenis:thread-state:v1"
+
+/** Usuário REAL via Admin API, com o metadata que o cadastro manda. */
+export async function createStudent(name, meta = {}) {
+  const email = `verify-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@atenis-verify.test`
+  const password = `Vx!${Math.random().toString(36).slice(2, 12)}A9`
+  const r = await fetch(`${SB}/auth/v1/admin/users`, {
+    method: "POST",
+    headers: SH,
+    body: JSON.stringify({
+      email, password, email_confirm: true,
+      user_metadata: { full_name: name, role: "student", grade_level: null, school: "other", ...meta },
+    }),
+  })
+  const j = await r.json()
+  if (!r.ok) throw new Error(`admin create ${r.status}: ${JSON.stringify(j).slice(0, 200)}`)
+  await new Promise((s) => setTimeout(s, 1200)) // trigger handle_new_user
+  return { id: j.id, email, password }
+}
+
+export async function deleteUser(id) {
+  if (!id) return
+  await fetch(`${SB}/auth/v1/admin/users/${id}`, { method: "DELETE", headers: SH })
+}
+
+export async function signIn(email, password) {
+  const r = await fetch(`${SB}/auth/v1/token?grant_type=password`, {
+    method: "POST",
+    headers: { apikey: ANON, "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  })
+  const j = await r.json()
+  if (!r.ok) throw new Error(`login ${r.status}: ${JSON.stringify(j).slice(0, 200)}`)
+  return j
+}
+
+/** Cookie no formato do @supabase/ssr. */
+export function cookieFor(session) {
+  const payload = {
+    access_token: session.access_token, refresh_token: session.refresh_token,
+    expires_at: session.expires_at, expires_in: session.expires_in,
+    token_type: session.token_type, user: session.user,
+  }
+  const raw = "base64-" + Buffer.from(JSON.stringify(payload), "utf8").toString("base64")
+  const name = `sb-${REF}-auth-token`
+  const SIZE = 3180
+  if (raw.length <= SIZE) return `${name}=${raw}`
+  const parts = []
+  for (let i = 0, n = 0; i < raw.length; i += SIZE, n++) parts.push(`${name}.${n}=${raw.slice(i, i + SIZE)}`)
+  return parts.join("; ")
+}
+
+export async function q(path) {
+  const r = await fetch(`${SB}/rest/v1/${path}`, { headers: SH })
+  return r.json()
+}
+
+export async function profileOf(id) {
+  const j = await q(`profiles?id=eq.${id}&select=*`)
+  return Array.isArray(j) ? j[0] ?? null : null
+}
+
+/** Lê o estado pedagógico da thread (linha marcadora). */
+export async function threadState(threadId, userId) {
+  const rows = await q(`chat_messages?thread_id=eq.${threadId}&user_id=eq.${userId}&role=eq.system&select=id,parts`)
+  for (const r of rows ?? []) {
+    const t = r.parts?.[0]?.text ?? ""
+    if (t.startsWith(MARKER)) return { rowId: r.id, state: JSON.parse(t.slice(MARKER.length + 1)) }
+  }
+  return null
+}
+
+/** Grava o estado pedagógico (fixture de teste, conta de teste). */
+export async function seedThreadState(threadId, userId, state) {
+  const existing = await threadState(threadId, userId)
+  const parts = [{ type: "text", text: `${MARKER}:${JSON.stringify(state)}` }]
+  if (existing) {
+    await fetch(`${SB}/rest/v1/chat_messages?id=eq.${existing.rowId}`, {
+      method: "PATCH", headers: SH, body: JSON.stringify({ parts }),
+    })
+  } else {
+    await fetch(`${SB}/rest/v1/chat_messages`, {
+      method: "POST", headers: SH,
+      body: JSON.stringify({ thread_id: threadId, user_id: userId, role: "system", parts }),
+    })
+  }
+}
+
+/**
+ * Fala do tutor gravada como o servidor grava (role=assistant). Desde a
+ * conferência de histórico (lib/skill/integrity.ts), fala do tutor que só
+ * existe no corpo do request NÃO chega ao modelo — fixture tem de gravar.
+ */
+export async function seedAssistant(threadId, userId, text) {
+  await fetch(`${SB}/rest/v1/chat_messages`, {
+    method: "POST", headers: SH,
+    body: JSON.stringify({ thread_id: threadId, user_id: userId, role: "assistant", parts: [{ type: "text", text }] }),
+  })
+}
+
+export async function seedThread(threadId, userId, title = "teste") {
+  await fetch(`${SB}/rest/v1/chat_threads`, {
+    method: "POST", headers: { ...SH, Prefer: "resolution=ignore-duplicates" },
+    body: JSON.stringify({ id: threadId, user_id: userId, title }),
+  })
+}
+
+export async function seedMastery(userId, rows) {
+  const body = rows.map((r) => ({
+    user_id: userId, subject: r.subject ?? "portugues", topic: r.topic, box: r.box,
+    times_seen: r.times_seen, times_correct: r.times_correct,
+    last_seen: new Date().toISOString(), next_review: new Date().toISOString(),
+  }))
+  const res = await fetch(`${SB}/rest/v1/topic_mastery`, {
+    method: "POST", headers: { ...SH, Prefer: "resolution=merge-duplicates" },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) throw new Error(`seedMastery ${res.status}: ${(await res.text()).slice(0, 200)}`)
+}
+
+/** Chama /api/chat e devolve o texto exibido + headers + tempos. */
+export async function chat(cookie, body, { timeoutMs = 240000 } = {}) {
+  const t0 = Date.now()
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), timeoutMs)
+  const res = await fetch(`${APP}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify(body),
+    signal: ac.signal,
+  })
+  if (!res.ok) {
+    clearTimeout(timer)
+    throw new Error(`/api/chat ${res.status}: ${(await res.text()).slice(0, 200)}`)
+  }
+  let ttft = null
+  let ttfc = null // tempo até o primeiro CONTEÚDO visível (text-delta)
+  let text = ""
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ""
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (ttft === null) ttft = Date.now() - t0
+    buf += dec.decode(value, { stream: true })
+    const lines = buf.split("\n")
+    buf = lines.pop() ?? ""
+    for (const line of lines) {
+      const s = line.startsWith("data:") ? line.slice(5).trim() : line.trim()
+      if (!s || s === "[DONE]") continue
+      try {
+        const o = JSON.parse(s)
+        if (o.type === "text-delta" && typeof o.delta === "string") {
+          if (ttfc === null && o.delta.trim()) ttfc = Date.now() - t0
+          text += o.delta
+        }
+      } catch {}
+    }
+  }
+  clearTimeout(timer)
+  return {
+    text, ttft, ttfc, total: Date.now() - t0,
+    phase: res.headers.get("x-atenis-phase"),
+    state: res.headers.get("x-atenis-state"),
+    turn: res.headers.get("x-atenis-turn"),
+    timing: res.headers.get("server-timing"),
+  }
+}
+
+export const userMsg = (text, files = []) => ({
+  id: `u-${Math.random().toString(36).slice(2)}`, role: "user", parts: [...files, { type: "text", text }],
+})
+export const botMsg = (text) => ({
+  id: `a-${Math.random().toString(36).slice(2)}`, role: "assistant", parts: [{ type: "text", text }],
+})
+export const filePart = (name, mediaType, base64) => ({
+  type: "file", filename: name, mediaType, url: `data:${mediaType};base64,${base64}`,
+})
+
+/** Conversa com histórico mantido, como o cliente real faz. */
+export function conversation(cookie, base) {
+  const hist = []
+  const log = []
+  return {
+    hist, log,
+    async say(text, files = []) {
+      hist.push(userMsg(text, files))
+      const r = await chat(cookie, { ...base, messages: [...hist] })
+      hist.push(botMsg(r.text))
+      log.push({ said: text, ...r })
+      return r
+    },
+  }
+}
+
+export function reporter(title) {
+  const res = []
+  return {
+    ok(name, pass, detail = "") {
+      res.push({ name, pass, detail })
+      console.log(`${pass ? "PASS" : "FAIL"}  ${name}${detail ? ` — ${String(detail).slice(0, 220)}` : ""}`)
+    },
+    done() {
+      const p = res.filter((r) => r.pass).length
+      console.log(`\n===== ${title}: ${p}/${res.length} =====`)
+      for (const r of res.filter((x) => !x.pass)) console.log(`  FAIL: ${r.name} — ${String(r.detail).slice(0, 300)}`)
+      return { pass: p, total: res.length, results: res }
+    },
+  }
+}
+
+// Detectores compartilhados ------------------------------------------------
+export const DEFINES = (t) =>
+  /\*\*\s*defini[çc][ãa]o/i.test(t) ||
+  /,\s*(?:que|o\s+que)\s+(?:é|significa|quer\s+dizer)\s+(?:um|uma|o|a|os|as|quando)\b/i.test(t) ||
+  /\b(?:significa|consiste\s+em|quer\s+dizer)\s+(?:um|uma|o|a|quando|atribuir|dizer|comparar|exagerar|substituir)\b/i.test(t) ||
+  /(?:^|[\s(])é\s+(?:a|o)\s+(?:atribui[çc][ãa]o|substitui[çc][ãa]o|compara[çc][ãa]o|exagero|invers[ãa]o|figura|repeti[çc][ãa]o)/i.test(t) ||
+  /\bou\s+seja,\s/i.test(t)
+export const REUPLOAD = (t) =>
+  /(reenvi|envie de novo|anexe novamente|manda de novo|n[ãa]o (consegui|consigo) (ler|acessar|abrir))/i.test(t)
+export const ASKS_GRADE = (t) => /\bqual (a sua|sua|o seu) s[ée]rie\b/i.test(t) || /conta de (teste|admin)/i.test(t)
+export const LEAK = (t) => /(a resposta (é|correta)|o gabarito)/i.test(t)
+export const HAS_QUESTION = (t) => /\?/.test(t) || /\b(identifique|explique|justifique|responda|classifique|calcule|resolva)\b/i.test(t)

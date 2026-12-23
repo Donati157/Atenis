@@ -22,6 +22,7 @@
 // interno antes de serializar. O output bruto do Runtime carrega a Question
 // completa, então serializá-lo inteiro entregava o gabarito ao DevTools.
 
+import { vnextSessionEnabled } from "@/lib/skill/legacy-paths"
 import { NextResponse } from "next/server"
 import { z } from "zod"
 import { createClient } from "@/lib/supabase/server"
@@ -83,6 +84,11 @@ const requestSchema = z.object({
 })
 
 export async function POST(request: Request) {
+  // Caminho pedagógico fora da constituição (skill v1.8): desligado por
+  // padrão. Ver lib/skill/legacy-paths.ts.
+  if (!vnextSessionEnabled()) {
+    return NextResponse.json({ error: "not-enabled" }, { status: 404 })
+  }
   // Auth Supabase — só usuário logado.
   const supabase = await createClient()
   const {

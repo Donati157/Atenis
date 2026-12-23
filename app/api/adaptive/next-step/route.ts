@@ -1,3 +1,4 @@
+import { vnextSessionEnabled } from "@/lib/skill/legacy-paths"
 import { NextResponse } from "next/server"
 import { createClient } from "@/lib/supabase/server"
 import {
@@ -70,7 +71,9 @@ export async function GET(req: Request) {
 
   // Se o tópico recomendado tem dataset, a Sessão Guiada consegue abrir
   // direto nele — é isso que faz a recomendação virar ação de verdade.
-  const dataset = recommendation.topic ? findDataset(recommendation.topic) : null
+  // Só aponta para a Sessão Guiada se ela estiver ligada (fora da
+  // constituição — ver lib/skill/legacy-paths.ts).
+  const dataset = recommendation.topic && vnextSessionEnabled() ? findDataset(recommendation.topic) : null
 
   return NextResponse.json({
     recommendation,

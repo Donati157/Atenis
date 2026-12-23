@@ -1,3 +1,4 @@
+import { verifyCorrectionQuotes } from "@/lib/skill/corrector-integrity"
 import { requireUser } from "@/lib/supabase/require-user"
 import { generateObject } from "ai"
 import { openai } from "@ai-sdk/openai"
@@ -132,8 +133,13 @@ ${essay ? `Student's typed response:\n${essay}` : ""}`,
 
     // Defensive: ensure maxScore is the rubric total even if the model got creative.
     // Soma e limites por critério são do servidor (normalizeApAnalysis).
+    const normalized = normalizeApAnalysis(object, rubric)
+    // Rule 1 of the constitution: quotes of the essay checked against the real text.
+    const quotes = verifyCorrectionQuotes(normalized.criteria, essay, ["feedback", "justification"])
     const analysis = {
-      ...normalizeApAnalysis(object, rubric),
+      ...normalized,
+      criteria: quotes.items,
+      quotesVerified: quotes.report.quotesVerified,
       rubricId,
       maxScore: rubric.totalPoints,
     }

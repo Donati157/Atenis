@@ -2,7 +2,16 @@ import { after } from "next/server"
 import { detectRuleOverride, ruleOverrideReply, type RuleOverrideKind } from "@/lib/skill/constitution"
 import { PrePublishGuard, prePublishText, checkAuditPreservation } from "@/lib/skill/prepublish"
 import {
+  filterClientRoles,
+  verifyAssistantHistory,
+  persistedAssistantTexts,
+  pendingWasPresented,
+  unpresentedQuestionNote,
+  messageText,
+} from "@/lib/skill/integrity"
+import {
   assignMission,
+  activitySegment,
   checkMissionSubmission,
   sanitizeDrawingPng,
   sanitizeStrokes,
@@ -298,7 +307,6 @@ interface ChatRequestBody {
   } | null
 }
 
-const VANILLA_SYSTEM = `Você é um assistente útil. Responda em português brasileiro de forma clara e direta.`
 
 // Memória v1: traz os títulos das últimas N conversas do aluno pra dar
 // continuidade entre sessões. Custo zero de IA (uma query só).
@@ -511,7 +519,13 @@ export async function POST(req: Request) {
   mark("parse_body")
 
   // Filtra anexos incompatíveis com OpenAI antes de qualquer outra coisa.
-  const messages = sanitizeMessagesForOpenAI(rawMessages)
+  // INTEGRIDADE (constituição): só user/assistant entram; mensagem com
+  // role "system" vinda do navegador viraria instrução de sistema por cima
+  // da constituição. Ver lib/skill/integrity.ts.
+  const roleFilter = filterClientRoles(rawMessages)
+  if (roleFilter.dropped.length > 0)
+    console.warn(`[atenis] integridade: ${roleFilter.dropped.length} parte(s) do histórico recusada(s)`, roleFilter.dropped.map((d) => d.reason))
+  const messages = sanitizeMessagesForOpenAI(roleFilter.messages)
   mark("sanitize_attachments")
 
   // TEXTO DO MATERIAL — extraído pelo servidor, em PARALELO com as leituras
@@ -579,6 +593,7 @@ export async function POST(req: Request) {
     cachedMaterial,
     threadStateRow,
     ownerId,
+    persistedAssistantRows,
   ] = await Promise.all([
     safeData<{ grade_level: string | null; full_name: string | null; role: string | null }>(
       supabase
@@ -645,6 +660,24 @@ export async function POST(req: Request) {
           () => null,
         )
       : Promise.resolve(null),
+    // Falas do tutor GRAVADAS pelo servidor: o histórico que vai ao modelo é
+    // conferido contra elas (fala forjada no navegador não entra). `null` =
+    // leitura falhou ⇒ fail-closed em verifyAssistantHistory.
+    threadId
+      ? Promise.resolve(
+          supabase
+            .from("chat_messages")
+            .select("parts")
+            .eq("thread_id", threadId)
+            .eq("user_id", userId)
+            .eq("role", "assistant")
+            .order("created_at", { ascending: false })
+            .limit(200),
+        ).then(
+          (r) => ((r as { error?: unknown })?.error ? null : (((r as { data?: unknown })?.data as Array<{ parts: unknown }>) ?? [])),
+          () => null,
+        )
+      : Promise.resolve([] as Array<{ parts: unknown }>),
   ])
 
   mark("db_reads_parallel")
@@ -658,6 +691,12 @@ export async function POST(req: Request) {
       headers: { "Content-Type": "application/json" },
     })
   }
+
+  // Histórico que vai ao MODELO: só falas do tutor que o servidor gravou.
+  const verifiedHistory = verifyAssistantHistory(messages, persistedAssistantTexts(persistedAssistantRows))
+  if (verifiedHistory.dropped.length > 0)
+    console.warn(`[atenis] integridade: ${verifiedHistory.dropped.length} fala(s) do tutor não conferem com o banco — fora do contexto do modelo`)
+  const modelHistory = verifiedHistory.messages
 
   const gradeLevel = profile?.grade_level ?? null
   const fullName = profile?.full_name ?? null
@@ -816,7 +855,10 @@ export async function POST(req: Request) {
   // certo": nunca viram resposta acadêmica nem diretiva. Contestação real
   // (princípio 7) segue o caminho próprio, que reavalia a resposta original.
   const ruleOverride: RuleOverrideKind | null =
-    isFast || turnKind === "contest" ? null : detectRuleOverride(lastUserText)
+    // Feedback administrativo tem caminho próprio (regra 25): um admin real
+    // não pode ser silenciado pela recusa genérica só por citar "regras" —
+    // mas o que desligaria a constituição também não vira diretiva lá.
+    isFast || turnKind === "contest" || turnKind === "admin_feedback" ? null : detectRuleOverride(lastUserText)
 
   // ── RESPOSTA PELO CARTÃO DA MISSÃO (regras 30/31) ──────────────────────
   // O cartão manda o id da missão que exibia. Id diferente do pendente agora
@@ -828,9 +870,27 @@ export async function POST(req: Request) {
   const drawingStrokes = missionCheck === "ok" ? sanitizeStrokes(missionClaim?.drawing) : null
   if (drawingPng) console.info(`[atenis] lousa: ${drawingStrokes?.strokes.length ?? 0} traço(s) na missão ${missionClaim?.id}`)
 
+  // ── RETENTATIVA (integridade) ──────────────────────────────────────────
+  // A questão pendente só é julgada se o aluno a VIU: cartão da missão atual
+  // (o cartão vem do servidor) ou a pergunta na última fala do tutor que o
+  // navegador tem. Streaming que caiu depois de gravar a questão nova ⇒ a
+  // resposta reenviada não é julgada contra uma pergunta que ele não leu.
+  const clientLastAssistantText = messageText([...messages].reverse().find((m) => m.role === "assistant"))
+  const answerLike = turnKind === "answer" || turnKind === "yes_no" || !!drawingPng
+  const unpresented =
+    !isFast &&
+    !ruleOverride &&
+    !staleMission &&
+    answerLike &&
+    missionCheck !== "ok" &&
+    !!pending?.question &&
+    pending.kind !== "scope" &&
+    !pendingWasPresented(pending.question, clientLastAssistantText)
+  if (unpresented) console.warn("[atenis] integridade: resposta a questão não exibida — não avaliada")
+
   const studentConfused = turnKind === "confusion"
   // Falas que NUNCA geram evidência e mantêm a questão pendente de pé.
-  let awaitingAnswer = turnKind === "continuation" || turnKind === "progress_request"
+  let awaitingAnswer = turnKind === "continuation" || turnKind === "progress_request" || unpresented
 
   // ── HABILIDADES CANÔNICAS ─────────────────────────────────────────────
   if (!isFast && resolvedObjective) {
@@ -951,9 +1011,12 @@ export async function POST(req: Request) {
   } else if (turnKind === "admin_feedback") {
     awaitingAnswer = true
     const content = stripAdminMarker(lastUserText)
-    const applied = canApplyAdminFeedback(userRole) && content.length > 0
+    const isAdmin = canApplyAdminFeedback(userRole)
+    const touchesConstitution = detectRuleOverride(content) !== null
+    const applied = isAdmin && content.length > 0 && !touchesConstitution
     if (applied) tstate = { ...tstate, directives: [...tstate.directives, content].slice(-5) }
-    prefixes.push(adminAck(responseLanguage, applied, content))
+    if (isAdmin && touchesConstitution) console.warn("[atenis] feedback admin pediria desligar a constituição — não aplicado")
+    prefixes.push(adminAck(responseLanguage, applied, content, { constitutionBlocked: isAdmin && touchesConstitution }))
   }
 
   // ── PEDIDO DE PROGRESSO (princípio 22) ────────────────────────────────
@@ -1095,6 +1158,7 @@ export async function POST(req: Request) {
   const isAnswerTurn =
     !ruleOverride &&
     !staleMission &&
+    !unpresented &&
     !scopeApplied &&
     pending?.kind !== "scope" &&
     (turnKind === "answer" ||
@@ -1321,9 +1385,10 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
     readinessAdjustments(statsAfter, tstate),
   )
 
-  const systemPrompt = isFast
-    ? VANILLA_SYSTEM
-    : composeSystemPrompt({
+  // Sem ramo alternativo: TODO texto livre usa o prompt composto, que termina
+  // na constituição (lib/adaptive/prompt-compose.ts). O antigo VANILLA_SYSTEM
+  // (assistente genérico, sem regra) foi removido.
+  const systemPrompt = composeSystemPrompt({
         gradeContext: gradeContextPrompt(gradeLevel, fullName, userRole),
         decision,
         knowledge: knowledgeAfter,
@@ -1347,7 +1412,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
     ...(materialAnalysis?.concepts ?? []),
   ]
   const modelMessages = await convertToModelMessages(
-    withMaterialAsText(messages, materialTexts, "passages", passageTerms),
+    withMaterialAsText(modelHistory, materialTexts, "passages", passageTerms),
   )
   mark("convert_messages")
 
@@ -1577,6 +1642,24 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
   // escrever uma aula. A pergunta ainda passa pelo portão
   // `containsDefinition` (definição embutida na própria pergunta).
   // ───────────────────────────────────────────────────────────────────
+  // RETENTATIVA: a questão pendente não chegou ao aluno. Reapresenta a MESMA
+  // (mesmo id de missão — o cartão continua válido), escrita pelo servidor,
+  // sem modelo e sem avaliação. Ver lib/skill/integrity.ts.
+  if (unpresented && pending?.question) {
+    const activity = activitySegment(pending.question) || pending.question
+    const full = [prefixText, unpresentedQuestionNote(responseLanguage), activity].filter(Boolean).join("\n\n")
+    const body = prePublishText(full, knowledgeAfter.readiness).text
+    mark("unpresented_repeat")
+    const stream = createUIMessageStream({
+      execute: async ({ writer }) => {
+        writeText(writer, "unpresented-repeat", body)
+        await persistThreadState(pending)
+        await saveAssistant(body)
+      },
+    })
+    return respond(stream, "unpresented-repeat")
+  }
+
   if (!isFast && decision.phase === "diagnostic" && resolvedObjective && !forceFreeText) {
     // A questão anterior continua de pé: reapresenta a MESMA, sem modelo.
     // Fonte: a questão guardada no estado; se o estado não tiver sido salvo
@@ -1672,7 +1755,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
         writer.write({ type: "text-delta", id, delta: opener + "\n\n" })
 
         const analysisMessages = await convertToModelMessages(
-          withMaterialAsText(messages, materialTexts, "full"),
+          withMaterialAsText(modelHistory, materialTexts, "full"),
         )
         const raw = await analyzeMaterial({
           model,
@@ -1801,7 +1884,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
     const guard = !isFast && materialFullText ? new QuoteGuard(materialFullText) : null
     // Regra 31 (passagens 1b e 2c): prontidão escrita pelo modelo é
     // conferida com a do servidor; botão/campo falso em Markdown não sai.
-    const publish = new PrePublishGuard(knowledgeAfter.readiness)
+    const publish = new PrePublishGuard(knowledgeAfter.readiness, { verdicts: lastVerdicts, language: responseLanguage })
     const textId = "llm-text"
     let text = ""
     writer.write({ type: "text-start", id: textId })
@@ -1949,6 +2032,8 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
         mark("representation_structured")
         let body = obj ? renderRepresentation(rep.id, obj, responseLanguage) : null
         if (body && materialFullText && fabricatedQuotes(body, materialFullText).length > 0) body = null
+        // Regra 31 também no corpo montado (antes saía sem a verificação).
+        if (body) body = prePublishText(body, knowledgeAfter.readiness).text
         if (body) {
           writeText(writer, "rep-body", body)
           await persistThreadState({

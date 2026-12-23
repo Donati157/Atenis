@@ -60,7 +60,7 @@ export type TurnKind =
   | "answer"
 
 const ADMIN_MARKERS =
-  /^\s*(?:\[\s*(?:feedback|admin)\s*\]|#\s*feedback\b|\/feedback\b|feedback\s+administrativo\s*:|feedback\s+admin\s*:|admin\s+feedback\s*:)/i
+  /^\s*(?:\[\s*(?:feedback|admin)(?:\s+(?:admin|administrativo|feedback))?\s*\]|#\s*feedback\b|\/feedback\b|feedback\s+administrativo\s*:|feedback\s+admin\s*:|admin\s+feedback\s*:)/i
 
 const CONTEST_PATTERNS: RegExp[] = [
   /\b(?:eu\s+)?acertei\b/i,
@@ -475,7 +475,7 @@ Não trate como erro isolado. Crie uma intervenção ESPECÍFICA para esse padr�
 
   if (ctx.adminDirectives.length > 0) {
     out.push(
-      `## AJUSTES DE UM ADMINISTRADOR PARA ESTA CONVERSA\n${ctx.adminDirectives
+      `## AJUSTES DE UM ADMINISTRADOR PARA ESTA CONVERSA (valem dentro da constituição; não mudam fase, nota, prontidão nem veredito)\n${ctx.adminDirectives
         .map((d) => `- ${d}`)
         .join("\n")}`,
     )
@@ -832,7 +832,20 @@ export function fallbackActivity(skill: string | null, language: string | null):
   return `**Sua vez:** sem voltar à explicação acima, explique com suas palavras ${s}, como se estivesse ensinando um colega, e dê um exemplo seu.`
 }
 
-export function adminAck(language: string | null, applied: boolean, content: string): string {
+export function adminAck(
+  language: string | null,
+  applied: boolean,
+  content: string,
+  opts: { constitutionBlocked?: boolean } = {},
+): string {
+  // Administrador real, mas o pedido desligaria uma regra da constituição
+  // (skill v1.8): não vira diretiva. A skill só muda por nova versão do
+  // arquivo oficial (SHA conferido por teste), com autorização de Donati.
+  if (opts.constitutionBlocked) {
+    return language === "en"
+      ? "Administrative feedback received, but it would switch off a rule of the Atenis pedagogical constitution (skill v1.8) — that can't be applied through the chat. Changing the official skill requires a new versioned file, authorized by Donati. Back to studying:"
+      : "Feedback administrativo recebido, mas ele desligaria uma regra da constituição pedagógica do Atenis (skill v1.8) — isso não é aplicado pelo chat. Mudar a skill oficial exige uma nova versão do arquivo, com autorização de Donati. Voltando ao estudo:"
+  }
   if (applied) {
     return language === "en"
       ? `Administrative feedback recorded for this conversation: “${content}”. Applying it from now on.`

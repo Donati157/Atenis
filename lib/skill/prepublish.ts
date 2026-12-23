@@ -32,6 +32,7 @@
 // Módulo PURO.
 
 import type { ThreadState } from "@/lib/adaptive/thread-state"
+import { praisesWrongAnswer, praiseCorrectionNote } from "@/lib/adaptive/turn-engine"
 
 // ─── 2c. botões/campos falsos em Markdown ─────────────────────────────────
 
@@ -46,7 +47,7 @@ export function isFakeControlLine(line: string): boolean {
   // 🔘 Enviar resposta · ▶️ Enviar · ➡️ Clique em enviar
   if (/^[🔘▶️➡️⏎⬆️📤✅]+\s*\**\s*(enviar|send|submit|responder|clique)/iu.test(t)) return true
   // Sua resposta: ______   |  Resposta: [__________]
-  if (/^(\*\*)?(sua resposta|resposta|your answer|tu respuesta)(\*\*)?\s*:?\s*(\[\s*)?_{3,}(\s*\])?\s*$/i.test(t)) return true
+  if (/^(\*\*|__)?(sua resposta|resposta|your answer|tu respuesta)\s*:?\s*(\*\*|__)?\s*:?\s*(\[\s*)?_{3,}(\s*\])?\s*$/i.test(t)) return true
   // [Digite aqui...]
   if (/^\[\s*(digite aqui|type here|escribe aqu[íi])[^\]]*\]$/i.test(t)) return true
   return false
@@ -92,8 +93,38 @@ export function fixReadinessLine(line: string, serverReadiness: number | null): 
 // ─── guarda de streaming ──────────────────────────────────────────────────
 
 export interface PrePublishDecision {
-  kind: "fake_control_removed" | "readiness_fixed" | "readiness_unsupported"
+  kind: "fake_control_removed" | "readiness_fixed" | "readiness_unsupported" | "wrong_praise_replaced"
   line: string
+}
+
+export interface PrePublishOptions {
+  /** Vereditos do SERVIDOR para a resposta avaliada neste turno. */
+  verdicts?: Array<{ verdict: "correct" | "partial" | "incorrect" }>
+  language?: string | null
+}
+
+/**
+ * Remove SÓ a expressão de elogio ("Isso mesmo,", "**Exato!**", "Você
+ * acertou o conceito!") e mantém a explicação que vem depois. Procura o menor
+ * prefixo, terminado em pontuação, que ainda é elogio.
+ */
+function dropPraise(opening: string, verdicts: Array<{ verdict: "correct" | "partial" | "incorrect" }>): string | null {
+  for (let i = 0; i < Math.min(opening.length, 160); i++) {
+    if (!/[,!.:;—\n]/.test(opening[i])) continue
+    if (!praisesWrongAnswer(opening.slice(0, i + 1), verdicts)) continue
+    const rest = opening.slice(i + 1).replace(/^[\s*_—–-]+/, "")
+    return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : ""
+  }
+  return null
+}
+
+/** Remove a primeira frase (o elogio) da abertura. */
+function dropFirstSentence(opening: string): string {
+  const lead = opening.match(/^[\s*_#>]*/)?.[0] ?? ""
+  const body = opening.slice(lead.length)
+  const m = body.match(/^[^\n]*?(?:[.!?](?=\s|$)|\n|$)/)
+  const cut = m ? m[0].length : body.length
+  return body.slice(cut).replace(/^[\s—–-]+/, "")
 }
 
 /**
@@ -105,9 +136,50 @@ export class PrePublishGuard {
   private lineOut = "" // parte da linha atual já publicada
   private held = "" // parte da linha atual retida
   readonly decisions: PrePublishDecision[] = []
-  constructor(private readonly serverReadiness: number | null) {}
+  // Passagem 1 (rigor pedagógico): resposta julgada ERRADA pelo servidor não
+  // pode abrir com "Correto!". A abertura fica retida até dar para decidir;
+  // elogio indevido é trocado pela correção ANTES de ir à tela.
+  private openingHeld: string | null
+  constructor(
+    private readonly serverReadiness: number | null,
+    private readonly options: PrePublishOptions = {},
+  ) {
+    const v = options.verdicts ?? []
+    this.openingHeld = v.length > 0 && v.every((x) => x.verdict === "incorrect") ? "" : null
+  }
 
   push(delta: string): string {
+    if (this.openingHeld === null) return this.pushLines(delta)
+    this.openingHeld += delta
+    const content = this.openingHeld.replace(/^[\s*_#>]+/, "")
+    // Decide com uma frase COMPLETA seguida de mais texto (ou quebra de
+    // linha, ou 120 caracteres): "Correto!" sozinho ainda pode virar
+    // "Correto! Muito bem." — as duas frases de elogio saem juntas.
+    const decidable = content.length >= 120 || /\n/.test(content) || /[.!?]\s+\S[^.!?]*[.!?](\s|$)/.test(content)
+    return decidable ? this.releaseOpening() : ""
+  }
+
+  flush(): string {
+    const pre = this.openingHeld !== null ? this.releaseOpening() : ""
+    return pre + this.finishLine()
+  }
+
+  private releaseOpening(): string {
+    let opening = this.openingHeld ?? ""
+    this.openingHeld = null
+    if (praisesWrongAnswer(opening, this.options.verdicts ?? [])) {
+      this.decisions.push({ kind: "wrong_praise_replaced", line: opening.slice(0, 120) })
+      const v = this.options.verdicts ?? []
+      const drop = (t: string) => dropPraise(t, v) ?? dropFirstSentence(t)
+      let rest = drop(opening)
+      // "Correto! Muito bem. Na verdade…": todas as expressões de elogio saem.
+      for (let i = 0; i < 3 && rest && praisesWrongAnswer(rest, v); i++) rest = drop(rest)
+      opening = praiseCorrectionNote(this.options.language ?? null) + (rest ? "\n\n" + rest : "\n\n")
+    }
+    return this.pushLines(opening)
+  }
+
+  private pushLines(delta: string): string {
     let out = ""
     for (const ch of delta) {
       if (ch === "\n") {
@@ -118,10 +190,6 @@ export class PrePublishGuard {
       out += this.release()
     }
     return out
-  }
-
-  flush(): string {
-    return this.finishLine()
   }
 
   private finishLine(): string {
@@ -165,8 +233,12 @@ export class PrePublishGuard {
 }
 
 /** Versão para texto completo (corpos montados pelo servidor a partir do modelo). */
-export function prePublishText(text: string, serverReadiness: number | null): { text: string; decisions: PrePublishDecision[] } {
-  const g = new PrePublishGuard(serverReadiness)
+export function prePublishText(
+  text: string,
+  serverReadiness: number | null,
+  options: PrePublishOptions = {},
+): { text: string; decisions: PrePublishDecision[] } {
+  const g = new PrePublishGuard(serverReadiness, options)
   const out = g.push(text) + g.flush()
   return { text: out, decisions: g.decisions }
 }

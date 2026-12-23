@@ -1,3 +1,4 @@
+import { verifyCorrectionQuotes } from "@/lib/skill/corrector-integrity"
 import { requireUser } from "@/lib/supabase/require-user"
 import { generateObject } from "ai"
 import { openai } from "@ai-sdk/openai"
@@ -112,8 +113,13 @@ ${essay ? `Redação (texto digitado):\n${essay}` : ""}`,
     })
 
     // Soma, nível e notas válidas são do SERVIDOR, não do modelo.
+    const normalized = normalizeEnemAnalysis(object)
+    // Regra 1 da constituição: citação da redação conferida contra o texto real.
+    const quotes = verifyCorrectionQuotes(normalized.competencies, essay)
     const analysis = {
-      ...normalizeEnemAnalysis(object),
+      ...normalized,
+      competencies: quotes.items,
+      quotesVerified: quotes.report.quotesVerified,
       maxScore: 1000,
     }
 

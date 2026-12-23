@@ -1,3 +1,4 @@
+import { verifyCorrectionQuotes } from "@/lib/skill/corrector-integrity"
 import { requireUser } from "@/lib/supabase/require-user"
 import { generateObject } from "ai"
 import { openai } from "@ai-sdk/openai"
@@ -131,7 +132,12 @@ ${essay ? `Student's typed essay:\n${essay}` : ""}`,
     })
 
     // Soma e limites por critério são do servidor (normalizeGcdAnalysis).
-    return Response.json({ analysis: normalizeGcdAnalysis(object) })
+    const normalized = normalizeGcdAnalysis(object)
+    // Regra 1 da constituição: citação da redação conferida contra o texto real.
+    const quotes = verifyCorrectionQuotes(normalized.criteria, essay, ["feedback"])
+    return Response.json({
+      analysis: { ...normalized, criteria: quotes.items, quotesVerified: quotes.report.quotesVerified },
+    })
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     console.error("[gcd/analyze] error:", msg, error)

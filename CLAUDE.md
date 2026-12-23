@@ -136,6 +136,8 @@ A fonte normativa oficial é a **ATENIS SKILL OFICIAL v1.8** (31 regras), versio
 
 A constituição (`lib/skill/constitution.ts`) entra **por último** em todo system prompt; pedido do aluno para desligar regras é recusado pelo servidor sem chamar o modelo; o modo rápido não desliga o método. Missões interativas (regra 30) são montadas do pendente do servidor (`lib/skill/mission.ts`, `GET /api/threads/[id]/mission`, `components/mission/`); a verificação antes de publicar (regra 31) é do servidor (`lib/skill/prepublish.ts`).
 
+Integridade (revisão de 23/12/2026, `lib/skill/integrity.ts`): o `/api/chat` aceita do navegador só falas `user`/`assistant`, e fala do tutor só chega ao modelo se estiver gravada pelo servidor naquela conversa; resposta a uma questão que o aluno não chegou a ver (streaming caiu) não é avaliada — a questão é reapresentada. Feedback de admin vale só para a conversa e não desliga a constituição. A Sessão Guiada (`/dashboard/estudar`, `/api/vnext/session`) fica **desligada** por padrão (`ATENIS_VNEXT_SESSION_ENABLED`) porque não passa pela constituição. Testes reais (custam créditos): [docs/LIVE_VALIDATION_RUNBOOK.md](docs/LIVE_VALIDATION_RUNBOOK.md).
+
 Regra de arquitetura: **o que pode ser decidido pelo servidor não é pedido ao modelo.** O modelo escreve explicações; o servidor decide fase, alvo, nível, representação, evidência e prontidão, e confere o que o modelo escreveu.
 
 | Peça | Arquivo | Decide |
