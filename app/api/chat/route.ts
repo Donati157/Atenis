@@ -8,6 +8,7 @@ import {
   pendingWasPresented,
   unpresentedQuestionNote,
   messageText,
+  evidenceKeyFor,
 } from "@/lib/skill/integrity"
 import {
   assignMission,
@@ -667,17 +668,17 @@ export async function POST(req: Request) {
       ? Promise.resolve(
           supabase
             .from("chat_messages")
-            .select("parts")
+            .select("id, parts")
             .eq("thread_id", threadId)
             .eq("user_id", userId)
             .eq("role", "assistant")
             .order("created_at", { ascending: false })
             .limit(200),
         ).then(
-          (r) => ((r as { error?: unknown })?.error ? null : (((r as { data?: unknown })?.data as Array<{ parts: unknown }>) ?? [])),
+          (r) => ((r as { error?: unknown })?.error ? null : (((r as { data?: unknown })?.data as Array<{ id?: string; parts: unknown }>) ?? [])),
           () => null,
         )
-      : Promise.resolve([] as Array<{ parts: unknown }>),
+      : Promise.resolve([] as Array<{ id?: string; parts: unknown }>),
   ])
 
   mark("db_reads_parallel")
@@ -1236,7 +1237,14 @@ export async function POST(req: Request) {
           topicForSkill(resolvedObjective, skills, it.skillIndex) ??
           evidenceTopic(resolvedObjective, pending.skill || resolvedObjective)
         const correct = it.verdict === "correct"
-        const evidenceKey = `chat:${threadId ?? "no-thread"}:${userTexts.length}:${k}:${topic}`.slice(0, 240)
+        const evidenceKey = evidenceKeyFor({
+          threadId,
+          missionId: pending.missionId ?? null,
+          lastTutorRowId: persistedAssistantRows?.[0]?.id ?? null,
+          clientTurn: userTexts.length,
+          itemIndex: k,
+          topic,
+        })
         await recordEvidence({
           userId,
           subject: subj,

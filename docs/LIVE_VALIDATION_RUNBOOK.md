@@ -13,6 +13,20 @@ script**. Consomem créditos da OpenAI e escrevem no banco. Nada roda por aciden
 Pré-requisitos (decisões de Donati): créditos na conta OpenAI usada pelo ambiente; autorização
 para criar contas de teste; para o Preview, autorização do push.
 
+## Preview protegido e correspondência de commit
+
+1. Push só da branch `feat/skill-v1-8-constituicao` (com autorização). A Vercel gera o Preview.
+2. Deployment Protection ligado no Preview. Para os scripts passarem, exportar no shell
+   `VERCEL_AUTOMATION_BYPASS_SECRET` (Vercel → Settings → Deployment Protection → Protection
+   Bypass for Automation). O `lib-live.mjs` manda o cabeçalho `x-vercel-protection-bypass` só
+   para o `APP_URL`; o segredo não é impresso nem gravado.
+3. Antes de rodar: `git rev-parse HEAD` deve ser igual ao commit do deployment (Vercel →
+   Deployments → o Preview → *Source*). Anotar o SHA no relatório. Commit diferente = resultados
+   não valem para este código.
+4. Conferir que `ATENIS_VNEXT_SESSION_ENABLED` **não** está ligado no ambiente Preview (a Sessão
+   Guiada fica desligada) e que `ATENIS_EVAL_ESCALATION_MODEL` não está definido (o avaliador
+   mais caro continua desligado).
+
 ## Ordem sugerida e custo estimado
 
 | # | Comando | O que decide | Custo aprox. |

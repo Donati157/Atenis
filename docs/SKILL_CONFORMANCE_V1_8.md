@@ -180,6 +180,40 @@ Detectores dos testes reais: `scripts/live/detectors.mjs`, com casos positivos *
 `test/conformance/live-detectors.test.ts` (o controle pegou um defeito do próprio detector — "de"
 contava como imperativo "dê" — corrigido no detector, não no teste).
 
+## Validação real (23/12/2026) — BLOQUEADA
+
+Etapa pedida: push → Preview protegido → testes reais → comparação de avaliadores → matriz com
+resultados reais. **Nenhum teste real foi executado; nenhuma linha "Validado" desta matriz vem de
+execução nesta etapa.**
+
+| Bloqueio | Evidência | Quem destrava |
+|---|---|---|
+| Créditos da OpenAI | Sonda de 1 token em `gpt-4o-mini` com a chave local: HTTP 429, `insufficient_quota` / `credit_balance_exhausted` (23/12/2026) | Donati (pagamento) |
+| Push / Preview | Branch `feat/skill-v1-8-constituicao` só local (`git ls-remote` vazio) | Autorização de Donati |
+| Contas de teste (aluno e admin) | Ainda não criadas | Autorização de Donati |
+
+Feito sem créditos nesta etapa (item 5 da validação — duplicados e concorrência):
+
+- **Defeito real:** a chave de idempotência da evidência usava a contagem de falas enviada pelo
+  **navegador**. Dois envios simultâneos da mesma missão com históricos de tamanhos diferentes
+  gravavam duas evidências (caixa Leitner andando duas vezes). Corrigido: a chave sai do id da
+  missão emitido pelo servidor + id da última fala do tutor gravada (`evidenceKeyFor`,
+  `lib/skill/integrity.ts`); o índice único da 032 descarta o replay. Teste:
+  `test/conformance/evidence-idempotency.test.ts` (inclui o controle provando que a chave antiga
+  colidia) e, na rota inteira, `route-integrity.test.ts` → "envios duplicados/simultâneos" (dois
+  POST concorrentes ⇒ uma chave; controle: nova fala do tutor ⇒ chave nova). **Mutação M12**
+  (rota de volta à chave antiga): o teste de rota falha — pega a regressão.
+- **E2E preparado:** passo 0 (isolamento das contas temporárias com o JWT do próprio aluno), 7b
+  (dois envios simultâneos ⇒ exatamente 1 evidência; reenvio depois do encerramento não reconta),
+  9 (feedback admin não vaza para outra conversa; admin rebaixado ao fim do passo), 9b (aluno com
+  marcador de admin não instala diretiva) e verificação final de que todas as contas sumiram
+  (auth + perfil). Senha das contas temporárias agora é aleatória criptográfica (antes
+  `Math.random`).
+- **Isolamento:** o Preview usa o mesmo Supabase da produção. As contas temporárias ficam
+  isoladas por RLS (`auth.uid() = user_id`), em domínio reservado `.test`, e são apagadas no fim.
+  A conta admin de teste tem, enquanto existe, os poderes de admin; o script não chama nenhuma rota
+  de gestão, a mantém `hidden_from_staff` e a rebaixa logo após o passo 9.
+
 ## Adaptações que precisam de aprovação de Donati (regra 10 da missão)
 
 1. **Payload da regra 30.3.** A skill (ChatGPT) manda um comando textual autocontido com pontuação anterior, total e prontidão. No Atenis o cartão envia só **id da missão + resposta exata (+ traços e PNG)**; pontuação, prontidão e histórico ficam no servidor e não viajam do navegador — senão o aluno poderia editar a própria nota (item 6 da missão). O enunciado e o item exibidos são os do pendente do servidor.

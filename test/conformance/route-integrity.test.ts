@@ -109,7 +109,7 @@ vi.mock("@/lib/supabase/server", () => {
       if (name === "topic_mastery") return { data: masteryRows, error: null }
       if (name === "chat_messages" && filters.role === "assistant") {
         if (persistedAssistant === "error") return { data: null, error: { message: "falha simulada" } }
-        return { data: persistedAssistant.map((t) => ({ parts: [{ type: "text", text: t }] })), error: null }
+        return { data: persistedAssistant.map((t, i) => ({ id: `pa-${persistedAssistant.length - i}`, parts: [{ type: "text", text: t }] })), error: null }
       }
       return { data: [], error: null }
     }
@@ -316,6 +316,31 @@ describe("retentativa: resposta a questão que o aluno não viu", () => {
       mission: { id: "4.aaaaaaaa" },
     })
     expect(judged().length).toBeGreaterThan(0)
+  })
+})
+
+// ─── DUPLICADOS E CONCORRÊNCIA ─────────────────────────────────────────────
+
+describe("envios duplicados/simultâneos da mesma missão não contam duas vezes", () => {
+  const keys = () => evidenceCalls.map((c) => (c as { evidenceKey: string }).evidenceKey)
+
+  it("históricos de tamanhos diferentes (cliente repetiu a fala) ⇒ MESMA chave de evidência (o índice único descarta o replay)", async () => {
+    const base = [user("u1", "quero estudar equações do 1º grau"), bot("a1", QUESTION)]
+    await Promise.all([
+      post([...base, user("u2", "x = 5")], { mission: { id: "4.aaaaaaaa" } }),
+      post([...base, user("u2", "x = 5"), user("u3", "x = 5")], { mission: { id: "4.aaaaaaaa" } }),
+    ])
+    expect(evidenceCalls.length).toBe(2) // os dois avaliaram (corrida real)…
+    expect(new Set(keys()).size).toBe(1) // …mas a chave é uma só ⇒ uma evidência no banco
+    expect(keys()[0]).toContain("m4.aaaaaaaa")
+  })
+
+  it("controle: nova fala do tutor gravada (nova tentativa legítima) ⇒ chave nova", async () => {
+    const base = [user("u1", "quero estudar equações do 1º grau"), bot("a1", QUESTION)]
+    await post([...base, user("u2", "x = 4")], { mission: { id: "4.aaaaaaaa" } })
+    persistedAssistant = ["Quase. Tente de novo: " + QUESTION, QUESTION]
+    await post([...base, user("u2", "x = 4"), bot("a2", "Quase. Tente de novo: " + QUESTION), user("u3", "x = 5")], { mission: { id: "4.aaaaaaaa" } })
+    expect(new Set(keys()).size).toBe(2)
   })
 })
 

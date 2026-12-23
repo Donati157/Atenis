@@ -140,3 +140,32 @@ const UNPRESENTED: Record<"pt" | "en" | "es", string> = {
 export function unpresentedQuestionNote(language: string | null): string {
   return UNPRESENTED[language === "en" || language === "es" ? language : "pt"]
 }
+
+/**
+ * 4. Chave de idempotência da evidência (envios duplicados e simultâneos).
+ *
+ * A chave antiga usava `userTexts.length` — contagem de falas que o
+ * NAVEGADOR manda. Dois envios simultâneos da mesma resposta com históricos
+ * de tamanhos diferentes liam a mesma missão pendente e gravavam duas
+ * evidências (a caixa Leitner andava duas vezes). Agora a chave sai só do
+ * que o servidor controla: o id da missão que ele emitiu e a última fala do
+ * tutor que ele gravou. Envios concorrentes da mesma missão leem a mesma
+ * última fala ⇒ mesma chave ⇒ o índice único (032) descarta o replay. Uma
+ * nova tentativa legítima na mesma missão (questão reapresentada com o mesmo
+ * id) vem depois de uma fala nova do tutor ⇒ chave nova ⇒ conta.
+ *
+ * Sem missão (pendente antigo, sem id) cai na chave anterior.
+ */
+export function evidenceKeyFor(input: {
+  threadId: string | null
+  missionId: string | null
+  lastTutorRowId: string | null
+  clientTurn: number
+  itemIndex: number
+  topic: string
+}): string {
+  const thread = input.threadId ?? "no-thread"
+  if (input.missionId && input.lastTutorRowId)
+    return `chat:${thread}:m${input.missionId}:t${input.lastTutorRowId}:${input.itemIndex}:${input.topic}`.slice(0, 240)
+  return `chat:${thread}:${input.clientTurn}:${input.itemIndex}:${input.topic}`.slice(0, 240)
+}

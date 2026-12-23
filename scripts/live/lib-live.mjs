@@ -9,6 +9,7 @@
 //   - .env.local lido da raiz do repositório (nunca impresso).
 // Roteiro completo: docs/LIVE_VALIDATION_RUNBOOK.md
 import { readFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
 import { fileURLToPath } from "node:url"
 
 if (process.env.ATENIS_LIVE !== "1") {
@@ -37,14 +38,31 @@ export const ANON = env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 export const SRV = env.SUPABASE_SERVICE_ROLE_KEY
 export const REF = SB.replace("https://", "").split(".")[0]
 export const APP = process.env.APP_URL.replace(/\/$/, "")
+
+// Preview protegido (Vercel Deployment Protection): com o segredo de bypass
+// de automação no ambiente, toda chamada ao APP leva o cabeçalho. O segredo
+// vem do ambiente do shell, nunca é impresso nem gravado.
+const BYPASS = process.env.VERCEL_AUTOMATION_BYPASS_SECRET
+if (BYPASS) {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (input, init = {}) => {
+    const url = typeof input === "string" ? input : input?.url ?? ""
+    if (!url.startsWith(APP)) return realFetch(input, init)
+    const headers = new Headers(init.headers ?? {})
+    headers.set("x-vercel-protection-bypass", BYPASS)
+    return realFetch(input, { ...init, headers })
+  }
+}
 export const SH = { apikey: SRV, Authorization: `Bearer ${SRV}`, "Content-Type": "application/json" }
 
 const MARKER = "atenis:thread-state:v1"
 
 /** Usuário REAL via Admin API, com o metadata que o cadastro manda. */
 export async function createStudent(name, meta = {}) {
-  const email = `verify-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@atenis-verify.test`
-  const password = `Vx!${Math.random().toString(36).slice(2, 12)}A9`
+  // Domínio reservado .test (nunca entrega e-mail). Senha aleatória
+  // criptográfica, só em memória — nunca impressa nem gravada no .out.json.
+  const email = `verify-${Date.now()}-${randomBytes(4).toString("hex")}@atenis-verify.test`
+  const password = `Vx!${randomBytes(24).toString("base64url")}A9`
   const r = await fetch(`${SB}/auth/v1/admin/users`, {
     method: "POST",
     headers: SH,
@@ -60,8 +78,22 @@ export async function createStudent(name, meta = {}) {
 }
 
 export async function deleteUser(id) {
-  if (!id) return
-  await fetch(`${SB}/auth/v1/admin/users/${id}`, { method: "DELETE", headers: SH })
+  if (!id) return false
+  const r = await fetch(`${SB}/auth/v1/admin/users/${id}`, { method: "DELETE", headers: SH })
+  return r.ok || r.status === 404
+}
+
+/** Confere que a conta não existe mais (auth) nem deixou perfil. */
+export async function userGone(id) {
+  const a = await fetch(`${SB}/auth/v1/admin/users/${id}`, { headers: SH })
+  const p = await q(`profiles?id=eq.${id}&select=id`)
+  return a.status === 404 && Array.isArray(p) && p.length === 0
+}
+
+/** Leitura com o JWT DO ALUNO (anon key + RLS), não com o service role. */
+export async function asUser(accessToken, path) {
+  const r = await fetch(`${SB}/rest/v1/${path}`, { headers: { apikey: ANON, Authorization: `Bearer ${accessToken}` } })
+  return r.ok ? r.json() : { status: r.status }
 }
 
 export async function signIn(email, password) {
