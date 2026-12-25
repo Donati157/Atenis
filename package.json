@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:repeat": "node scripts/test-repeat.mjs",
     "test:vnext": "vitest run test/vnext",
     "test:coverage": "vitest run --coverage",
     "test:smoke:vercel-gateway": "ATENIS_SMOKE_ENABLED=true ATENIS_PROVIDER_DIAGNOSTIC=true node --env-file=.env.local ./node_modules/.bin/vitest run --config vitest.smoke.config.ts test/vnext/smoke-real/vercel-gateway.smoke.test.ts",

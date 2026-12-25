@@ -6,12 +6,31 @@ script**. Consomem créditos da OpenAI e escrevem no banco. Nada roda por aciden
 - `ATENIS_LIVE=1` é obrigatório;
 - `APP_URL` é obrigatório (local ou Preview); o domínio de produção é recusado, salvo
   `ALLOW_PRODUCTION=1` com autorização explícita de Donati;
-- `.env.local` é lido da raiz (nunca impresso). Contas: `verify-…@atenis-verify.test`,
-  criadas pela Admin API com `email_confirm` e apagadas no `finally`;
-- relatórios `scripts/live/*.out.json` ficam fora do Git.
+- chaves do Supabase vêm de `LIVE_ENV_FILE` (padrão `.env.local`; nunca impresso). Contas:
+  `verify-…@atenis-verify.test`, criadas pela Admin API com `email_confirm` e apagadas no
+  `finally` (a remoção é conferida);
+- **banco de produção recusado** (salvo `ALLOW_PRODUCTION_DB=1`, só contas de aluno, decisão de
+  Donati); **conta admin temporária (`E2E_ADMIN=1`) no banco de produção recusada sempre**;
+- relatórios `scripts/live/*.out.json` e o histórico `scripts/live/history.jsonl` (uma linha por
+  verificação, com commit/banco/URL/horário) ficam fora do Git.
 
 Pré-requisitos (decisões de Donati): créditos na conta OpenAI usada pelo ambiente; autorização
 para criar contas de teste; para o Preview, autorização do push.
+
+## Banco de teste isolado (decisão de Donati)
+
+O Preview e o `.env.local` apontam hoje para o Supabase de produção. Para a validação real, os
+scripts exigem um banco separado. Opções:
+
+| Opção | Isola o Preview? | Precisa de | Custo |
+|---|---|---|---|
+| **A. Projeto Supabase de teste** (recomendada) | Sim | criar o projeto; aplicar `scripts/0*.sql` em ordem numérica; na Vercel, variáveis `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` **só no ambiente Preview** apontando para ele; `.env.test` local com as mesmas chaves (`LIVE_ENV_FILE=.env.test`) | Plano Free: US$ 0 se houver vaga de projeto gratuito; em organização paga, conferir o custo de mais um projeto no painel antes |
+| **B. Supabase local** (CLI + Docker) | Não — testa o app rodando local (`npm run dev` com `.env.test`), não o build do Preview | instalar Docker (ou Colima) e a CLI do Supabase nesta máquina; `supabase start`; aplicar as migrations | US$ 0 |
+| C. Branching do Supabase | Sim | plano pago | pago — não recomendado agora |
+
+Com A, os passos 0–9 do E2E (inclusive a conta admin de teste) rodam sem tocar em dados reais.
+Nenhuma destas opções foi criada: criar projeto, instalar software ou mudar variáveis da Vercel
+depende de Donati.
 
 ## Preview protegido e correspondência de commit
 
@@ -76,3 +95,13 @@ pedagógico.
 - Detectores determinísticos em `scripts/live/detectors.mjs`, com controles dos dois lados em
   `test/conformance/live-detectors.test.ts`. Se um FAIL parecer injusto, corrija o detector **e**
   acrescente o caso ao teste de controle — nunca só afrouxe o detector.
+
+## Falhas intermitentes
+
+- Testes offline: toda execução grava `.test-results/vitest-*.json`; `npm run test:repeat -- 20`
+  lista testes que passaram e falharam em rodadas diferentes (`.test-results/flaky-summary.json`).
+- Testes reais: comparar a mesma `check` em `scripts/live/history.jsonl` entre `runId`s do mesmo
+  `sha`. Uma verificação que alterna PASS/FAIL no mesmo commit é intermitente — não conta como
+  aprovada.
+- Prova de atomicidade da evidência (sem rede, sem créditos):
+  `npm i --no-save @electric-sql/pglite && node scripts/db/evidence-atomicity.mjs`.

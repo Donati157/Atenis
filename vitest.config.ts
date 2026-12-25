@@ -18,6 +18,11 @@ export default defineConfig({
     environment: "node",
     globals: false,
     sequence: { shuffle: false },
-    reporters: ["default"],
+    // Toda execução grava um JSON com resultado por teste em .test-results/
+    // (fora do Git) — se uma falha intermitente aparecer, o nome do teste e a
+    // mensagem ficam registrados. `npm run test:repeat -- N` roda N vezes e
+    // resume os testes instáveis. Sem `retry`: repetir esconderia a falha.
+    reporters: ["default", "json"],
+    outputFile: { json: `.test-results/vitest-${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}.json` },
   },
 })

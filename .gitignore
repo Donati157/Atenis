@@ -26,3 +26,7 @@ scratchpad/
 
 # Relatórios dos testes reais (podem conter texto gerado e e-mails de contas de teste)
 scripts/live/*.out.json
+scripts/live/history.jsonl
+
+# Resultados de cada execução do vitest (rastreio de falhas intermitentes)
+.test-results/

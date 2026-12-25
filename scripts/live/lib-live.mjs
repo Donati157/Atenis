@@ -6,9 +6,15 @@
 //   - ATENIS_LIVE=1 obrigatório (custa créditos de IA e escreve no banco);
 //   - APP_URL obrigatório; o domínio de PRODUÇÃO é recusado, salvo
 //     ALLOW_PRODUCTION=1 (decisão explícita de Donati);
-//   - .env.local lido da raiz do repositório (nunca impresso).
+//   - chaves do Supabase lidas de LIVE_ENV_FILE (padrão: .env.local na raiz;
+//     nunca impresso). Para isolar, aponte para um arquivo com as chaves de um
+//     banco de TESTE (projeto separado ou Supabase local);
+//   - banco de PRODUÇÃO é recusado, salvo ALLOW_PRODUCTION_DB=1 (decisão de
+//     Donati, só contas de ALUNO temporárias); conta ADMIN temporária
+//     (E2E_ADMIN=1) no banco de produção é recusada SEMPRE, sem exceção.
 // Roteiro completo: docs/LIVE_VALIDATION_RUNBOOK.md
-import { readFileSync } from "node:fs"
+import { readFileSync, appendFileSync } from "node:fs"
+import { execSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { fileURLToPath } from "node:url"
 
@@ -26,7 +32,7 @@ if (PRODUCTION_HOSTS.some((h) => process.env.APP_URL.includes(h)) && process.env
   process.exit(2)
 }
 
-const ENV_PATH = fileURLToPath(new URL("../../.env.local", import.meta.url))
+const ENV_PATH = process.env.LIVE_ENV_FILE ?? fileURLToPath(new URL("../../.env.local", import.meta.url))
 export const env = Object.fromEntries(
   readFileSync(ENV_PATH, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => {
     const i = l.indexOf("=")
@@ -36,7 +42,21 @@ export const env = Object.fromEntries(
 export const SB = env.NEXT_PUBLIC_SUPABASE_URL
 export const ANON = env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 export const SRV = env.SUPABASE_SERVICE_ROLE_KEY
-export const REF = SB.replace("https://", "").split(".")[0]
+// Nome do cookie do supabase-js: sb-<1º rótulo do host>-auth-token
+// (projeto: "<ref>"; Supabase local em 127.0.0.1: "127").
+export const REF = new URL(SB).hostname.split(".")[0]
+
+// Projetos Supabase de produção (atual e anterior — ver docs/V1_AUDIT.md e CLAUDE.md).
+const PRODUCTION_DB_REFS = ["dpjgmdfddjwuryivgdap", "vvowrrflcldkvmhoyvmz"]
+export const IS_PROD_DB = PRODUCTION_DB_REFS.includes(REF)
+if (IS_PROD_DB && process.env.E2E_ADMIN === "1") {
+  console.error("Recusado: E2E_ADMIN=1 criaria uma conta ADMIN temporária no banco de PRODUÇÃO. Use um banco de teste (LIVE_ENV_FILE).")
+  process.exit(2)
+}
+if (IS_PROD_DB && process.env.ALLOW_PRODUCTION_DB !== "1") {
+  console.error("Recusado: o Supabase configurado é o de PRODUÇÃO. Aponte LIVE_ENV_FILE para um banco de teste, ou ALLOW_PRODUCTION_DB=1 (só contas de aluno; decisão de Donati).")
+  process.exit(2)
+}
 export const APP = process.env.APP_URL.replace(/\/$/, "")
 
 // Preview protegido (Vercel Deployment Protection): com o segredo de bypass
@@ -267,8 +287,25 @@ export function conversation(cookie, base) {
   }
 }
 
+/** Commit testado — vai em todo relatório (conferir contra o deployment). */
+export function testedCommit() {
+  try {
+    const sha = execSync("git rev-parse HEAD", { cwd: fileURLToPath(new URL("../..", import.meta.url)) }).toString().trim()
+    const dirty = execSync("git status --porcelain -- . ':!MIT App Inventor'", { cwd: fileURLToPath(new URL("../..", import.meta.url)) }).toString().trim()
+    return { sha, dirty: dirty.length > 0 }
+  } catch {
+    return { sha: null, dirty: null }
+  }
+}
+
+// Histórico de TODAS as execuções reais (uma linha por verificação), para
+// achar falha intermitente: a mesma verificação passando e falhando em
+// rodadas diferentes do mesmo commit. Fora do Git.
+const HISTORY = fileURLToPath(new URL("./history.jsonl", import.meta.url))
+
 export function reporter(title) {
   const res = []
+  const run = { suite: title, runId: `${Date.now()}-${randomBytes(3).toString("hex")}`, startedAt: new Date().toISOString(), app: process.env.APP_URL, db: REF, ...testedCommit() }
   return {
     ok(name, pass, detail = "") {
       res.push({ name, pass, detail })
@@ -278,7 +315,13 @@ export function reporter(title) {
       const p = res.filter((r) => r.pass).length
       console.log(`\n===== ${title}: ${p}/${res.length} =====`)
       for (const r of res.filter((x) => !x.pass)) console.log(`  FAIL: ${r.name} — ${String(r.detail).slice(0, 300)}`)
-      return { pass: p, total: res.length, results: res }
+      const finishedAt = new Date().toISOString()
+      try {
+        appendFileSync(HISTORY, res.map((r) => JSON.stringify({ ...run, finishedAt, check: r.name, pass: r.pass, detail: String(r.detail).slice(0, 500) })).join("\n") + "\n")
+      } catch (e) {
+        console.error(`(histórico não gravado: ${e.message})`)
+      }
+      return { ...run, finishedAt, pass: p, total: res.length, results: res }
     },
   }
 }

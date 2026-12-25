@@ -211,8 +211,49 @@ Feito sem créditos nesta etapa (item 5 da validação — duplicados e concorr�
   `Math.random`).
 - **Isolamento:** o Preview usa o mesmo Supabase da produção. As contas temporárias ficam
   isoladas por RLS (`auth.uid() = user_id`), em domínio reservado `.test`, e são apagadas no fim.
-  A conta admin de teste tem, enquanto existe, os poderes de admin; o script não chama nenhuma rota
-  de gestão, a mantém `hidden_from_staff` e a rebaixa logo após o passo 9.
+  *(Substituído em 25/12 — ver abaixo: banco de produção agora é recusado pelos scripts.)*
+
+### Condições finais antes da validação real (25/12/2026)
+
+**1. Atomicidade entre instâncias.** A proteção não depende de memória do servidor: o único
+ponto comum entre instâncias é o Postgres. `recordEvidence` faz um `INSERT` (um comando,
+autocommit) em `learning_events` com `metadata.evidence_key`; o índice único parcial da 032
+`(user_id, metadata->>'evidence_key')` faz o segundo `INSERT` com a mesma chave falhar com
+`23505`, e só quem inseriu atualiza `topic_mastery`. Com duas transações concorrentes em
+conexões diferentes, o Postgres faz a segunda esperar a primeira terminar e então rejeita
+(garantia documentada de índice único) — não há janela de leitura-depois-escrita na deduplicação.
+Prova executável, Postgres 18 real (PGlite), migration 032 aplicada **sem alteração**:
+`node scripts/db/evidence-atomicity.mjs` → **6/6**: ordem A→B e B→A (segunda instância recebe
+23505 e não mexe no domínio); 12 envios disparados juntos ⇒ 1 evidência e 1 passo no domínio;
+controle: nova tentativa legítima conta; cliente autenticado não consegue pré-gravar a chave
+(trigger remove `evidence_key` e zera `correct`); **controle negativo**: sem o índice a mesma
+corrida grava 2 — o teste detecta a falta da proteção.
+Limites desta prova: PGlite tem uma conexão só (as "instâncias" se intercalam por comando, não em
+paralelo de verdade — o paralelo real é a garantia do Postgres citada acima); não foi possível
+confirmar daqui que a 032 está aplicada no banco de produção (o sandbox não resolve
+`*.supabase.co`). Conferir no SQL Editor:
+`select indexname from pg_indexes where indexname = 'learning_events_evidence_key_uniq';`
+Fora do escopo da deduplicação: evidências **diferentes** e simultâneas no mesmo tópico ainda
+fazem leitura-depois-escrita em `topic_mastery` (pode contar uma a menos, nunca a mais).
+
+**2–3. Isolamento e conta admin.** `scripts/live/lib-live.mjs` agora:
+- lê as chaves de `LIVE_ENV_FILE` (padrão `.env.local`) — aponta para um banco de teste;
+- **recusa o banco de produção** (`dpjgmdfddjwuryivgdap` e o antigo `vvowrrflcldkvmhoyvmz`),
+  salvo `ALLOW_PRODUCTION_DB=1` (decisão de Donati, só contas de aluno);
+- **recusa `E2E_ADMIN=1` no banco de produção sempre**, mesmo com `ALLOW_PRODUCTION_DB=1`.
+Verificado com arquivos de ambiente fictícios: produção sem flag → recusado; produção + admin +
+liberação → recusado; Supabase local + admin → aceito; `.env.local` real → recusado.
+Opções de banco isolado (todas dependem de Donati): ver o runbook, seção "Banco de teste isolado".
+
+**4. Captura de falhas intermitentes.** Toda execução do vitest grava
+`.test-results/vitest-<data>-<pid>.json` (resultado por teste, mensagem de erro);
+`npm run test:repeat -- N` roda N vezes e lista os testes que passaram e falharam em rodadas
+diferentes (`.test-results/flaky-summary.json` + `history.jsonl`). Sem `retry` (esconderia a
+falha). Testes reais: cada verificação vira uma linha em `scripts/live/history.jsonl` com commit,
+"working tree suja", banco, URL e horário. Primeira medição: **15 rodadas × 1.263 testes, 0
+instáveis** — a falha isolada de 23/12 não se repetiu.
+
+**5. Créditos.** Nenhuma nova sonda à OpenAI depois da de 23/12 (429 `credit_balance_exhausted`).
 
 ## Adaptações que precisam de aprovação de Donati (regra 10 da missão)
 
