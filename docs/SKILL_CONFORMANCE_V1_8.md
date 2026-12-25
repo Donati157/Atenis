@@ -144,6 +144,7 @@ Contestação ("eu acertei") e feedback administrativo não passam pelo detector
 | M9 | Detector sem exigência de início de oração | pego |
 | M10 | Mandar o histórico cru ao modelo | pego |
 | M11 | Corpo da representação sem regra 31 | pego (só depois do teste novo — antes passava) |
+| M13 | Lista de habilidades de reserva nunca refeita (25/12) | pego |
 
 ### Erro de build da pasta "MIT App Inventor" (item 6)
 
@@ -254,6 +255,40 @@ falha). Testes reais: cada verificação vira uma linha em `scripts/live/history
 instáveis** — a falha isolada de 23/12 não se repetiu.
 
 **5. Créditos.** Nenhuma nova sonda à OpenAI depois da de 23/12 (429 `credit_balance_exhausted`).
+
+## Retomada da validação real (25/12/2026)
+
+Autorização de Donati: Supabase `dpjgmdfddjwuryivgdap`, créditos recarregados, push da branch.
+
+| Item | Resultado |
+|---|---|
+| 1. Supabase independente da produção? | **Não.** O bundle público de `www.atenis.com.br/auth/login` aponta para `dpjgmdfddjwuryivgdap` — é o banco de produção. Nenhuma conta admin de teste foi criada; o passo 9 (regra 25 com admin real) não roda neste banco. |
+| 2. Ambiente isolado | Só contas de **aluno** temporárias (`ALLOW_PRODUCTION_DB=1`), e-mail `@atenis-verify.test`, `hidden_from_staff=true` desde a criação (commit `1bb1c78`; se a marcação falhar, a conta é apagada e a execução para), apagadas no fim com conferência em auth + perfil. Todas as tabelas do aluno têm `on delete cascade`. |
+| 3. Push e Preview | Push feito (`1bb1c78`). **Build do Preview falhou na Vercel** (`dpl_5tEaiS1yPgm9ATLN9sGP7RQkwPNy`). Log inacessível daqui (conector sem acesso ao time; navegador sem login). Mesmo commit: `npm ci` + `next build` limpo passa com variáveis; **sem** `NEXT_PUBLIC_SUPABASE_URL` falha em "collect page data /api/admin/set-email" — hipótese principal: variáveis do ambiente Preview indisponíveis para esta branch. Dependências idênticas às do último Preview bem-sucedido (`6b150b3`). Não confirmado sem o log. |
+| 4. Roteiro real | Rodado contra build de produção local (`next start`, commit `1bb1c78`), banco de produção, só alunos. **A chave OpenAI do ambiente local continua sem crédito** ("You have no credits remaining" em todas as chamadas). Parado aí — sem novas tentativas. |
+
+**O que a rodada sem crédito comprovou de verdade** (servidor e banco reais, nenhuma decisão do
+modelo envolvida): isolamento por RLS com o JWT do aluno (perfil, evidência, conversa alheios
+invisíveis); missão de outro aluno inacessível; `GET /mission` sem gabarito; recusa fixa do
+pedido de desligar regras; `role=system` e fala do tutor forjadas fora do modelo; resposta a
+questão não exibida não avaliada; aluno não instala diretiva de admin; contas apagadas (22/27).
+As 5 falhas são todas consequência da falta de crédito (diagnóstico e avaliação sem modelo) e
+mostram o comportamento seguro em pane: **avaliação que falha não grava evidência** — o aluno
+não é penalizado por falha do tutor.
+
+**Defeito encontrado e corrigido.** Com o modelo fora do ar no 1º turno, a lista de habilidades
+caía na reserva (o objetivo — a frase do aluno — como habilidade única) e ficava **congelada
+para sempre** naquela conversa, mesmo depois de o modelo voltar. Agora a reserva é marcada
+`skillsProvisional` e a derivação é refeita enquanto nenhuma avaliação aconteceu (depois disso
+a lista não muda: identificador estável da evidência); no turno da troca, o avaliador não
+recebe o índice da lista antiga. Testes em `route-integrity.test.ts` (4 novos, com controles);
+mutação M13 pega. tsc 0; 1.267 testes; build OK.
+
+**Correção do roteiro.** O runbook dizia que deixar `ATENIS_EVAL_ESCALATION_MODEL` sem valor
+mantinha o avaliador mais caro desligado. Errado: sem valor ele fica **ligado fora da produção**
+(`gpt-5.4-mini:low` no Preview e no ambiente local; desligado só com `VERCEL_ENV=production`).
+Para testar o comportamento de produção: `ATENIS_EVAL_ESCALATION_MODEL=off` no servidor de teste
+e no ambiente Preview (mudança na Vercel depende de Donati).
 
 ## Adaptações que precisam de aprovação de Donati (regra 10 da missão)
 

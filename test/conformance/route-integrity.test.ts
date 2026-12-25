@@ -33,6 +33,8 @@ let profileRole = "student"
 let persistedAssistant: string[] | "error" = []
 let masteryRows: Array<Record<string, unknown>> = []
 let state: Record<string, unknown> = {}
+let skillsDown = false
+const DERIVED = ["reconhecer uma equação do 1º grau", "isolar a incógnita", "conferir a solução"]
 
 vi.mock("@ai-sdk/openai", () => {
   const model = (modelId: string) => ({
@@ -44,6 +46,16 @@ vi.mock("@ai-sdk/openai", () => {
       const p = options.prompt as Array<{ role: string; content: unknown }>
       const system = p.filter((m) => m.role === "system").map((m) => String(m.content)).join("\n")
       judgeCalls.push({ system })
+      if (/HABILIDADES que um aluno/.test(system)) {
+        // Medido na validação real: OpenAI sem crédito no 1º turno.
+        if (skillsDown) throw new Error("You have no credits remaining.")
+        return {
+          content: [{ type: "text", text: JSON.stringify({ skills: DERIVED }) }],
+          finishReason: "stop",
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          warnings: [],
+        }
+      }
       const payload = /Você julga a resposta/.test(system)
         ? {
             solution: "3x = 15 ⇒ x = 5",
@@ -220,6 +232,7 @@ beforeEach(() => {
   insertedAssistant.length = 0
   modelText = "Vamos lá."
   verdict = "correct"
+  skillsDown = false
   profileRole = "student"
   persistedAssistant = [QUESTION]
   masteryRows = []
@@ -437,5 +450,61 @@ describe("regra 31 — elogio a resposta errada nunca chega à tela", () => {
     const r = await post([user("u1", "quero estudar equações do 1º grau"), bot("a1", QUESTION), user("u2", "x = 5")])
     expect(r.text).toMatch(/Correto!/)
     expect(r.text).not.toMatch(/Uma correção minha/)
+  })
+})
+
+// ─── FALHA DO MODELO NÃO CONGELA A CONVERSA ───────────────────────────────
+
+describe("habilidades: falha passageira do modelo não congela a conversa", () => {
+  const lastSaved = () => saved[saved.length - 1] as Record<string, unknown> & { skills: string[]; skillsProvisional: boolean; pending: { skillIndex: number | null } | null }
+
+  it("modelo fora do ar no 1º turno ⇒ reserva marcada como PROVISÓRIA", async () => {
+    skillsDown = true
+    state = {}
+    persistedAssistant = []
+    await post([user("u1", "Tenho prova de equações do 1º grau semana que vem.")])
+    expect(saved.length).toBeGreaterThan(0)
+    expect(lastSaved().skills).toHaveLength(1)
+    expect(lastSaved().skillsProvisional).toBe(true)
+  })
+
+  it("modelo de volta e nenhuma avaliação ainda ⇒ habilidades derivadas substituem a reserva; a resposta é julgada na lista nova, sem o índice antigo", async () => {
+    state = {
+      objective: OBJ,
+      skills: [OBJ],
+      skillsProvisional: true,
+      missionSeq: 1,
+      pending: { question: QUESTION, skill: OBJ, skillIndex: 0, kind: "diagnostic", missionId: "1.aaaaaaaa" },
+    }
+    await post([user("u1", OBJ), bot("a1", QUESTION), user("u2", "pode me dar uma dica?")])
+    expect(lastSaved().skills).toEqual(DERIVED)
+    expect(lastSaved().skillsProvisional).toBe(false)
+    // A resposta foi julgada contra a lista NOVA, sem o índice da reserva.
+    expect(judged().length).toBeGreaterThan(0)
+    expect(judged().some((c) => c.system.includes(DERIVED[1]))).toBe(true)
+    expect(judged().some((c) => /mirava a habilidade \[0\]/.test(c.system))).toBe(false)
+  })
+
+  it("controle: já houve avaliação ⇒ a lista NÃO muda (identificador estável da evidência)", async () => {
+    state = {
+      objective: OBJ,
+      skills: [OBJ],
+      skillsProvisional: true,
+      missionSeq: 1,
+      pending: { question: QUESTION, skill: OBJ, skillIndex: 0, kind: "diagnostic", missionId: "1.aaaaaaaa" },
+      lastEvaluated: { question: OLD_Q, answer: "x = 2", items: [] },
+    }
+    await post([user("u1", OBJ), bot("a1", QUESTION), user("u2", "pode me dar uma dica?")])
+    for (const s of saved) expect((s as { skills: string[] }).skills).toEqual([OBJ])
+  })
+
+  it("controle: lista provisória e modelo ainda fora ⇒ continua provisória (tenta de novo no próximo turno)", async () => {
+    skillsDown = true
+    state = { objective: OBJ, skills: [OBJ], skillsProvisional: true, missionSeq: 1, pending: { question: QUESTION, skill: OBJ, skillIndex: 0, kind: "diagnostic", missionId: "1.aaaaaaaa" } }
+    await post([user("u1", OBJ), bot("a1", QUESTION), user("u2", "pode me dar uma dica?")])
+    for (const s of saved) {
+      expect((s as { skills: string[] }).skills).toEqual([OBJ])
+      expect((s as { skillsProvisional: boolean }).skillsProvisional).toBe(true)
+    }
   })
 })

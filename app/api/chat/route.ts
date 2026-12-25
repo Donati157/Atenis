@@ -894,25 +894,46 @@ export async function POST(req: Request) {
   let awaitingAnswer = turnKind === "continuation" || turnKind === "progress_request" || unpresented
 
   // ── HABILIDADES CANÔNICAS ─────────────────────────────────────────────
+  let skillsReplacedThisTurn = false
   if (!isFast && resolvedObjective) {
     const r = resolveSkills({
       current: tstate.skills,
       materialSkills: materialAnalysis?.skills ?? null,
       currentFromMaterial: tstate.skillsFromMaterial,
     })
-    if (r.changed) tstate = { ...tstate, skills: r.skills, skillsFromMaterial: true }
+    if (r.changed) tstate = { ...tstate, skills: r.skills, skillsFromMaterial: true, skillsProvisional: false }
     // Sem material, ou com material cuja análise não trouxe habilidades:
     // deriva do objetivo. Sem lista canônica não há alvo, e o tutor passava a
     // dar mini-lesson do que o aluno tinha acabado de acertar.
     const materialHasSkills = (materialAnalysis?.skills?.length ?? 0) > 0
     const canDerive = !hasMaterial || (materialAnalysis !== null && !materialHasSkills)
-    if (tstate.skills.length === 0 && canDerive && isObjectiveSpecific(resolvedObjective)) {
+    // Lista provisória (derivação anterior falhou) é refeita enquanto nenhuma
+    // avaliação aconteceu — trocar depois mudaria o identificador estável de
+    // evidência já gravada.
+    const retryProvisional =
+      tstate.skillsProvisional && !tstate.skillsFromMaterial && tstate.lastEvaluated === null
+    if ((tstate.skills.length === 0 || retryProvisional) && canDerive && isObjectiveSpecific(resolvedObjective)) {
       const derived = await deriveObjectiveSkills({ model, objective: resolvedObjective, gradeLabel })
       mark("derive_skills")
-      tstate = {
-        ...tstate,
-        skills: derived.length > 0 ? derived : [sanitizeLabel(resolvedObjective, 120)],
-        skillsFromMaterial: false,
+      if (derived.length > 0) {
+        // A questão pendente apontava o índice da lista provisória: o
+        // avaliador passa a escolher o índice na lista nova.
+        const pendingNow = tstate.pending
+        if (retryProvisional) skillsReplacedThisTurn = true
+        tstate = {
+          ...tstate,
+          skills: derived,
+          skillsFromMaterial: false,
+          skillsProvisional: false,
+          pending: retryProvisional && pendingNow ? { ...pendingNow, skillIndex: null } : pendingNow,
+        }
+      } else if (tstate.skills.length === 0) {
+        tstate = {
+          ...tstate,
+          skills: [sanitizeLabel(resolvedObjective, 120)],
+          skillsFromMaterial: false,
+          skillsProvisional: true,
+        }
       }
     }
   }
@@ -1202,7 +1223,7 @@ export async function POST(req: Request) {
       question: pending.question,
       answer: answerForEval,
       skills,
-      expectedSkillIndex: pending.skillIndex,
+      expectedSkillIndex: skillsReplacedThisTurn ? null : pending.skillIndex,
       excerpts,
       answerKey: openAnswerKey(pending.answerKeySealed),
       images: drawingPng ? [drawingPng] : undefined,

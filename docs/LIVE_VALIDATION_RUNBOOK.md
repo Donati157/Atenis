@@ -43,8 +43,11 @@ depende de Donati.
    Deployments → o Preview → *Source*). Anotar o SHA no relatório. Commit diferente = resultados
    não valem para este código.
 4. Conferir que `ATENIS_VNEXT_SESSION_ENABLED` **não** está ligado no ambiente Preview (a Sessão
-   Guiada fica desligada) e que `ATENIS_EVAL_ESCALATION_MODEL` não está definido (o avaliador
-   mais caro continua desligado).
+   Guiada fica desligada) e que `ATENIS_EVAL_ESCALATION_MODEL=off` está definido no Preview e no
+   servidor de teste local. **Atenção:** sem valor, o avaliador mais caro fica LIGADO fora da
+   produção (`gpt-5.4-mini:low`); só `VERCEL_ENV=production` o desliga sozinho. Para validar o
+   comportamento de produção, `off` explícito. A medição dos avaliadores liga o escalonamento só
+   no próprio comando, nunca no ambiente.
 
 ## Ordem sugerida e custo estimado
 

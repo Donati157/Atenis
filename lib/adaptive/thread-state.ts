@@ -119,6 +119,14 @@ export const threadStateSchema = z.object({
   skills: z.array(z.string().max(120)).max(12).default([]),
   /** A lista veio da análise do material (true) ou foi derivada do objetivo? */
   skillsFromMaterial: z.boolean().default(false),
+  /**
+   * A lista é a RESERVA (o objetivo como habilidade única) porque a derivação
+   * falhou — modelo fora do ar, sem crédito, tempo esgotado. Medido na
+   * validação real: sem esta marca, uma falha passageira no 1º turno
+   * congelava a conversa inteira numa "habilidade" igual à frase do aluno.
+   * Enquanto nenhuma avaliação acontecer, a derivação é tentada de novo.
+   */
+  skillsProvisional: z.boolean().default(false),
   /** Dificuldade atual por habilidade (1 reconhecimento → 5 estilo de prova). */
   difficulty: z.record(z.string(), z.number().int().min(1).max(5)).default({}),
   /** Acertos consecutivos por habilidade. */
