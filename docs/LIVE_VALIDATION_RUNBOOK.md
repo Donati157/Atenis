@@ -9,28 +9,48 @@ script**. Consomem créditos da OpenAI e escrevem no banco. Nada roda por aciden
 - chaves do Supabase vêm de `LIVE_ENV_FILE` (padrão `.env.local`; nunca impresso). Contas:
   `verify-…@atenis-verify.test`, criadas pela Admin API com `email_confirm` e apagadas no
   `finally` (a remoção é conferida);
-- **banco de produção recusado** (salvo `ALLOW_PRODUCTION_DB=1`, só contas de aluno, decisão de
-  Donati); **conta admin temporária (`E2E_ADMIN=1`) no banco de produção recusada sempre**;
+- **banco de produção recusado sempre** (decisão de Donati, 25/12/2026): nenhuma conta
+  temporária — de aluno ou admin — é criada nele; não há variável que libere;
 - relatórios `scripts/live/*.out.json` e o histórico `scripts/live/history.jsonl` (uma linha por
   verificação, com commit/banco/URL/horário) ficam fora do Git.
 
 Pré-requisitos (decisões de Donati): créditos na conta OpenAI usada pelo ambiente; autorização
 para criar contas de teste; para o Preview, autorização do push.
 
-## Banco de teste isolado (decisão de Donati)
+## Banco de teste isolado
 
-O Preview e o `.env.local` apontam hoje para o Supabase de produção. Para a validação real, os
-scripts exigem um banco separado. Opções:
+Não existe projeto Supabase de teste (confirmado pela supervisão em 25/12/2026) e esta máquina
+não tem Docker. Caminho preparado — **criar o projeto é decisão de Donati** (plano Free: US$ 0
+se houver vaga; senão conferir o custo no painel antes):
 
-| Opção | Isola o Preview? | Precisa de | Custo |
-|---|---|---|---|
-| **A. Projeto Supabase de teste** (recomendada) | Sim | criar o projeto; aplicar `scripts/0*.sql` em ordem numérica; na Vercel, variáveis `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` **só no ambiente Preview** apontando para ele; `.env.test` local com as mesmas chaves (`LIVE_ENV_FILE=.env.test`) | Plano Free: US$ 0 se houver vaga de projeto gratuito; em organização paga, conferir o custo de mais um projeto no painel antes |
-| **B. Supabase local** (CLI + Docker) | Não — testa o app rodando local (`npm run dev` com `.env.test`), não o build do Preview | instalar Docker (ou Colima) e a CLI do Supabase nesta máquina; `supabase start`; aplicar as migrations | US$ 0 |
-| C. Branching do Supabase | Sim | plano pago | pago — não recomendado agora |
+1. **Criar** um projeto Supabase novo e vazio (ex.: `atenis-test`), com as mesmas proteções de
+   autenticação da produção (as contas de teste já nascem confirmadas pela Admin API).
+2. **Esquema:** `node scripts/db/bootstrap-test-db.mjs --print > /tmp/atenis-test-bootstrap.sql`
+   e colar no SQL Editor **do projeto de teste**. São as migrations 001–034 em ordem, sem 005/007;
+   o SQL recusa rodar se o projeto já tiver usuários. A mesma sequência foi aplicada num Postgres
+   real local (`--verify`, PGlite): 32/32 migrations, cadastro cria perfil como aluno mesmo
+   pedindo admin, índice único da evidência presente.
+3. **`.env.test`** (fora do Git) a partir de `.env.test.example`: URL, anon key e service role
+   **do projeto de teste**; `OPENAI_API_KEY` do projeto OpenAI **com crédito**;
+   `ATENIS_EVAL_ESCALATION_MODEL=off`.
+4. **Preview** (Vercel → Settings → Environment Variables), escopo **Preview, branch
+   `feat/skill-v1-8-constituicao`** apenas: `NEXT_PUBLIC_SUPABASE_URL`,
+   `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (todas do projeto de teste),
+   `OPENAI_API_KEY` (projeto com crédito), `ATENIS_EVAL_ESCALATION_MODEL=off`. **Nunca** copiar as
+   chaves administrativas de produção para o Preview. (Hoje o build do Preview desta branch falha
+   porque `NEXT_PUBLIC_SUPABASE_ANON_KEY` está configurada só para `preview/cadastro-independente`.)
+5. **Servidor local isolado:** configuração `atenis-isolado` em `.claude/launch.json` — carrega
+   `.env.test`, recusa se ele apontar para produção, força `ATENIS_EVAL_ESCALATION_MODEL=off` e
+   faz `next build` antes do `next start` (as `NEXT_PUBLIC_*` entram no bundle na hora do build —
+   um build feito com `.env.local` continuaria apontando para produção).
+6. **Rodar:** `LIVE_ENV_FILE=.env.test ATENIS_LIVE=1 APP_URL=<preview ou http://localhost:3000>
+   node scripts/live/e2e-constitution.mjs` (com `E2E_ADMIN=1` para a regra 25 — permitido só
+   porque o banco é o de teste) e a ordem abaixo.
 
-Com A, os passos 0–9 do E2E (inclusive a conta admin de teste) rodam sem tocar em dados reais.
-Nenhuma destas opções foi criada: criar projeto, instalar software ou mudar variáveis da Vercel
-depende de Donati.
+**Chave OpenAI:** o projeto da chave aparece de graça no cabeçalho `openai-project` de
+`GET /v1/models`; saldo só se confirma com uma chamada mínima (1 token). Em 25/12/2026 a chave do
+`.env.local` é do projeto `proj_DdxzllFdLyTlJshtceZhrkkb` (organização pessoal `user-pp9i…`) e
+respondeu `credit_balance_exhausted` — a recarga não foi para esse projeto.
 
 ## Preview protegido e correspondência de commit
 

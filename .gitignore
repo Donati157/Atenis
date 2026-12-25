@@ -30,3 +30,4 @@ scripts/live/history.jsonl
 
 # Resultados de cada execução do vitest (rastreio de falhas intermitentes)
 .test-results/
+.env.test

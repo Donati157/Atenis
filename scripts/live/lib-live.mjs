@@ -9,9 +9,8 @@
 //   - chaves do Supabase lidas de LIVE_ENV_FILE (padrão: .env.local na raiz;
 //     nunca impresso). Para isolar, aponte para um arquivo com as chaves de um
 //     banco de TESTE (projeto separado ou Supabase local);
-//   - banco de PRODUÇÃO é recusado, salvo ALLOW_PRODUCTION_DB=1 (decisão de
-//     Donati, só contas de ALUNO temporárias); conta ADMIN temporária
-//     (E2E_ADMIN=1) no banco de produção é recusada SEMPRE, sem exceção.
+//   - banco de PRODUÇÃO é recusado SEMPRE (decisão de Donati, 25/12/2026) —
+//     nenhuma conta temporária, de aluno ou admin, é criada nele.
 // Roteiro completo: docs/LIVE_VALIDATION_RUNBOOK.md
 import { readFileSync, appendFileSync } from "node:fs"
 import { execSync } from "node:child_process"
@@ -49,12 +48,10 @@ export const REF = new URL(SB).hostname.split(".")[0]
 // Projetos Supabase de produção (atual e anterior — ver docs/V1_AUDIT.md e CLAUDE.md).
 const PRODUCTION_DB_REFS = ["dpjgmdfddjwuryivgdap", "vvowrrflcldkvmhoyvmz"]
 export const IS_PROD_DB = PRODUCTION_DB_REFS.includes(REF)
-if (IS_PROD_DB && process.env.E2E_ADMIN === "1") {
-  console.error("Recusado: E2E_ADMIN=1 criaria uma conta ADMIN temporária no banco de PRODUÇÃO. Use um banco de teste (LIVE_ENV_FILE).")
-  process.exit(2)
-}
-if (IS_PROD_DB && process.env.ALLOW_PRODUCTION_DB !== "1") {
-  console.error("Recusado: o Supabase configurado é o de PRODUÇÃO. Aponte LIVE_ENV_FILE para um banco de teste, ou ALLOW_PRODUCTION_DB=1 (só contas de aluno; decisão de Donati).")
+// Decisão de Donati (25/12/2026): nenhum teste real com contas temporárias
+// no banco de produção — sem exceção, sem variável que libere.
+if (IS_PROD_DB) {
+  console.error("Recusado: o Supabase configurado é o de PRODUÇÃO. Testes reais só num banco de TESTE: LIVE_ENV_FILE=.env.test (ver docs/LIVE_VALIDATION_RUNBOOK.md).")
   process.exit(2)
 }
 export const APP = process.env.APP_URL.replace(/\/$/, "")

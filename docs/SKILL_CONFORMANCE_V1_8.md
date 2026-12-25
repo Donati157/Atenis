@@ -290,6 +290,21 @@ mantinha o avaliador mais caro desligado. Errado: sem valor ele fica **ligado fo
 Para testar o comportamento de produção: `ATENIS_EVAL_ESCALATION_MODEL=off` no servidor de teste
 e no ambiente Preview (mudança na Vercel depende de Donati).
 
+### Correção dos bloqueios (25/12/2026, 2ª rodada)
+
+Evidências da supervisão (não reinvestigadas): build do Preview falha por falta de
+`NEXT_PUBLIC_SUPABASE_ANON_KEY`, configurada no Preview só para `preview/cadastro-independente`;
+índice `learning_events_evidence_key_uniq` **existe na produção** (fecha a pendência do item 1 das
+condições finais); não há projeto Supabase de teste.
+
+| Ação | Resultado |
+|---|---|
+| Testes reais com contas temporárias no banco de produção | **Recusados sempre** em `lib-live.mjs` (removida a liberação `ALLOW_PRODUCTION_DB`). Conferido: `.env.local` recusado com e sem as antigas liberações; banco de teste aceito. |
+| Esquema do banco de teste | `scripts/db/bootstrap-test-db.mjs`: `--print` gera o SQL único (001–034 sem 005/007, recusa projeto com usuários); `--verify` aplicou a sequência em Postgres real local: **32/32 migrations, 8/8 conferências** (perfil nasce aluno mesmo pedindo admin; índice da evidência). |
+| Variáveis do ambiente isolado | `.env.test.example` (fora do Git: `.env.test`), escopo Preview **da branch** documentado no runbook; nenhuma chave de produção copiada; `ATENIS_EVAL_ESCALATION_MODEL=off` em todos. |
+| Chave OpenAI | `GET /v1/models` (grátis): projeto `proj_DdxzllFdLyTlJshtceZhrkkb`, organização pessoal `user-pp9i…`. Uma chamada de 1 token: **`credit_balance_exhausted`** — a recarga não foi para este projeto. Sem novas tentativas. |
+| Testes reais pendentes | **Não executados**: sem banco de teste e sem chave com crédito, nenhum pode rodar sem violar as decisões acima. |
+
 ## Adaptações que precisam de aprovação de Donati (regra 10 da missão)
 
 1. **Payload da regra 30.3.** A skill (ChatGPT) manda um comando textual autocontido com pontuação anterior, total e prontidão. No Atenis o cartão envia só **id da missão + resposta exata (+ traços e PNG)**; pontuação, prontidão e histórico ficam no servidor e não viajam do navegador — senão o aluno poderia editar a própria nota (item 6 da missão). O enunciado e o item exibidos são os do pendente do servidor.
