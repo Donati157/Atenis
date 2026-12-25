@@ -94,6 +94,15 @@ export async function createStudent(name, meta = {}) {
   const j = await r.json()
   if (!r.ok) throw new Error(`admin create ${r.status}: ${JSON.stringify(j).slice(0, 200)}`)
   await new Promise((s) => setTimeout(s, 1200)) // trigger handle_new_user
+  // Conta de teste nunca aparece na gestão (Alunos/Professores) enquanto vive —
+  // essencial quando o banco é o de produção (só aluno; apagada no finally).
+  const h = await fetch(`${SB}/rest/v1/profiles?id=eq.${j.id}`, {
+    method: "PATCH", headers: { ...SH, Prefer: "return=minimal" }, body: JSON.stringify({ hidden_from_staff: true }),
+  })
+  if (!h.ok) {
+    await deleteUser(j.id)
+    throw new Error(`hidden_from_staff ${h.status} — conta de teste apagada, execução interrompida`)
+  }
   return { id: j.id, email, password }
 }
 
