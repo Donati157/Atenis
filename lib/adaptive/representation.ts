@@ -18,7 +18,7 @@
 import { generateObject } from "ai"
 import { z } from "zod"
 import type { LanguageModel, ModelMessage } from "ai"
-import type { RepresentationId } from "@/lib/adaptive/turn-engine"
+import { adminDirectivesBlock, type RepresentationId } from "@/lib/adaptive/turn-engine"
 
 // Forma NORMALIZADA (o que o render consome). Não vai ao modelo: o modelo
 // recebe o esquema SÓ da representação escolhida (ver SCHEMAS). Medido
@@ -56,13 +56,20 @@ const d = (s: string) => z.string().describe(s)
 const CONCEPT = d("termo acadêmico exato do conceito")
 const TAKEAWAY = d("uma frase que volta ao conceito usando o termo acadêmico")
 const CHECK = d("UMA pergunta curta que exige APLICAR o conceito; não dê a resposta")
+// Regra 8 (mini-lesson: conceito → modelo → EXEMPLO → contraste → exercício).
+// Medido com modelo real (28/12/2026): a tabela de contraste saía sem nenhum
+// exemplo resolvido em 2 de 3. Toda representação traz um.
+const WORKED = d("UM exemplo resolvido curto, numa linha: enunciado → resolução (diferente da pergunta de check)")
 
 /** O esquema que o MODELO recebe: só os campos da representação escolhida, todos obrigatórios. */
 export const SCHEMAS: Record<RepresentationId, z.ZodTypeAny> = {
   tabela: z.object({
     concept: CONCEPT,
-    contrastWith: d("o conceito com que o aluno está confundindo"),
-    rows: z.array(z.object({ aspect: z.string(), a: d("para concept"), b: d("para contrastWith") })).describe("3 a 5 linhas"),
+    contrastWith: d("OUTRO conceito CORRETO e real, vizinho de concept, com que o aluno o confunde — nunca uma ideia errada"),
+    rows: z
+      .array(z.object({ aspect: z.string(), a: d("verdade sobre concept"), b: d("verdade sobre contrastWith") }))
+      .describe("3 a 5 linhas; toda célula é VERDADEIRA; o equívoco só aparece na linha 'Erro comum'"),
+    example: WORKED,
     check: CHECK,
   }),
   analogia: z.object({
@@ -70,6 +77,7 @@ export const SCHEMAS: Record<RepresentationId, z.ZodTypeAny> = {
     mapping: z.array(z.object({ from: d("parte da analogia"), to: d("parte do conceito real") })).describe("2 a 4 pares"),
     concept: CONCEPT,
     takeaway: TAKEAWAY,
+    example: WORKED,
     check: CHECK,
   }),
   exemplo: z.object({
@@ -83,34 +91,37 @@ export const SCHEMAS: Record<RepresentationId, z.ZodTypeAny> = {
     concept: CONCEPT,
     steps: z.array(z.string()).describe("3 a 7 passos curtos do raciocínio, um por item"),
     takeaway: TAKEAWAY,
+    example: WORKED,
     check: CHECK,
   }),
   desenho: z.object({
     concept: CONCEPT,
     diagram: d("esquema em texto puro — setas, colunas, blocos — até 12 linhas"),
     takeaway: TAKEAWAY,
+    example: WORKED,
     check: CHECK,
   }),
   simples: z.object({
     concept: CONCEPT,
     sentences: z.array(z.string()).describe("3 a 6 frases curtas, sem jargão"),
     takeaway: d("uma frase reintroduzindo o termo técnico"),
+    example: WORKED,
     check: CHECK,
   }),
 }
 
 const FIELDS: Record<RepresentationId, string> = {
   tabela:
-    "Preencha concept (o conceito), contrastWith (o conceito com que ele está sendo confundido) e rows: 3 a 5 linhas com aspect (ex.: Compara, Significa, Responde, Sinal, Erro comum), a (para concept) e b (para contrastWith). SEMPRE preencha também check.",
+    "Preencha concept (o conceito) e contrastWith: OUTRO conceito real e correto que o aluno confunde com ele (ex.: equação × expressão) — NUNCA uma ideia errada como coluna. rows: 3 a 5 linhas com aspect (ex.: Compara, Significa, Responde, Sinal, Erro comum), a (para concept) e b (para contrastWith); TODA célula tem de ser verdadeira — o equívoco do aluno aparece só na linha 'Erro comum'. Preencha example (um exemplo resolvido curto) e SEMPRE check.",
   analogia:
-    "Preencha analogy (uma situação do cotidiano), mapping (2 a 4 pares from → to: cada parte da analogia e a parte do conceito real a que corresponde), concept (o termo acadêmico exato) e takeaway (uma frase que volta ao conceito usando o termo acadêmico). SEMPRE preencha também check.",
+    "Preencha analogy (uma situação do cotidiano), mapping (2 a 4 pares from → to: cada parte da analogia e a parte do conceito real a que corresponde), concept (o termo acadêmico exato) e takeaway (uma frase que volta ao conceito usando o termo acadêmico). Preencha example (um exemplo resolvido curto) e SEMPRE check.",
   exemplo:
     "Preencha example (um exemplo concreto, de preferência do material), steps (2 a 6 passos curtos resolvendo-o, mostrando onde o conceito aparece) e takeaway. SEMPRE preencha também check.",
-  passo: "Preencha steps (3 a 7 passos curtos e numeráveis do raciocínio, um por item, sem parágrafo corrido) e takeaway. SEMPRE preencha também check.",
+  passo: "Preencha steps (3 a 7 passos curtos e numeráveis do raciocínio, um por item, sem parágrafo corrido), takeaway e example (um exemplo resolvido curto). SEMPRE preencha também check.",
   desenho:
-    "Preencha diagram (um esquema em texto puro — setas, colunas, blocos — que dê para 'ver' a ideia, até 12 linhas) e takeaway. SEMPRE preencha também check.",
+    "Preencha diagram (um esquema em texto puro — setas, colunas, blocos — que dê para 'ver' a ideia, até 12 linhas), takeaway e example (um exemplo resolvido curto). SEMPRE preencha também check.",
   simples:
-    "Preencha sentences (3 a 6 frases curtas, sem jargão, uma ideia por frase) e takeaway (reintroduzindo o termo técnico). SEMPRE preencha também check.",
+    "Preencha sentences (3 a 6 frases curtas, sem jargão, uma ideia por frase) takeaway (reintroduzindo o termo técnico) e example (um exemplo resolvido curto). SEMPRE preencha também check.",
 }
 
 /**
@@ -148,7 +159,72 @@ export interface GenerateRepresentationArgs {
   gradeLabel: string
   language: string | null
   materialSummary?: string | null
+  /** Vocabulário do material (regra 23): usado exatamente como o material escreve. */
+  vocabulary?: string[]
+  /** Texto real do material, para conferir termos (regra 23). */
+  materialText?: string | null
+  /** Ajustes do admin para esta conversa (regra 25). */
+  directives?: string[]
   messages: ModelMessage[]
+}
+
+/**
+ * Regra 23 — termos do material que o ALUNO usou na última fala. Medido com
+ * modelo real (28/12/2026): pergunta sobre "limiting reactant", apostila em
+ * inglês, e a tabela traduziu para "reagente limitante" (2 de 3). Esses
+ * termos têm de aparecer na reexplicação; senão o servidor não a publica.
+ */
+const PT_FUNCTION_WORDS = new Set(
+  "a o as os um uma uns umas de do da dos das no na nos nas em por para pra com sem que e ou mas não nao é entre sobre como qual quais quando onde porque isso esse essa este esta me te se eu você voce ele ela".split(" "),
+)
+
+/**
+ * Regra 23 — termos do material que o ALUNO usou na última fala. Medido com
+ * modelo real (28/12/2026): pergunta sobre "limiting reactant", apostila em
+ * inglês, e a tabela traduziu para "reagente limitante". Esses termos têm de
+ * aparecer na reexplicação; senão o servidor não a publica.
+ *
+ * Fontes (determinísticas): (1) expressões de 2–3 palavras da fala do aluno
+ * que aparecem LITERALMENTE no texto do material, sem palavra funcional do
+ * português; (2) variantes das entradas do vocabulário extraído — que vem do
+ * modelo sem formato garantido ("limiting reactant (reagente limitante)").
+ */
+export function requiredTerms(vocabulary: string[], messages: ModelMessage[], materialText?: string | null): string[] {
+  const last = [...messages].reverse().find((m) => m.role === "user")
+  const text = !last
+    ? ""
+    : typeof last.content === "string"
+      ? last.content
+      : last.content.map((p) => (p.type === "text" ? p.text : "")).join(" ")
+  const said = text.toLowerCase()
+  const out = new Set<string>()
+  const variants = vocabulary.flatMap((v) => [v, ...v.split(/[()\/;:=]|\s[-–—]\s/)]).map((v) => v.trim()).filter((v) => v.length >= 3)
+  for (const v of variants) if (said.includes(v.toLowerCase())) out.add(v.toLowerCase())
+  const material = (materialText ?? "").toLowerCase().replace(/\s+/g, " ")
+  if (material) {
+    const words = said.match(/[\p{L}]+/gu) ?? []
+    for (let n = 3; n >= 2; n--)
+      for (let i = 0; i + n <= words.length; i++) {
+        const gram = words.slice(i, i + n)
+        if (gram.some((w) => w.length < 3 || PT_FUNCTION_WORDS.has(w))) continue
+        const phrase = gram.join(" ")
+        if (material.includes(phrase) && ![...out].some((t) => t.includes(phrase))) out.add(phrase)
+      }
+  }
+  return [...out]
+}
+
+/** Texto todo da representação (para conferir termos). */
+function allText(o: RepresentationObject): string {
+  return [
+    o.concept, o.contrastWith, ...o.rows.flatMap((r) => [r.aspect, r.a, r.b]), o.analogy,
+    ...o.mapping.flatMap((m) => [m.from, m.to]), o.example, ...o.steps, o.diagram, ...o.sentences, o.takeaway, o.check,
+  ].join(" ").toLowerCase()
+}
+
+export function missingTerms(o: RepresentationObject, terms: string[]): string[] {
+  const t = allText(o)
+  return terms.filter((term) => !t.includes(term.toLowerCase()))
 }
 
 /**
@@ -173,16 +249,24 @@ async function attemptRepresentation(args: GenerateRepresentationArgs): Promise<
       abortSignal: AbortSignal.timeout(20_000),
       system: `O aluno (${args.gradeLabel}) disse que NÃO ENTENDEU a explicação anterior. Você reexplica com OUTRA representação — não a mesma explicação com mais palavras.
 
-Objetivo da sessão: ${args.objective || "(não informado)"}.${args.skill ? `\nConceito em foco: ${args.skill}.` : ""}${args.materialSummary ? `\n\nMaterial do aluno (use os termos e exemplos dele):\n${args.materialSummary}` : ""}
+Objetivo da sessão: ${args.objective || "(não informado)"}.${args.skill ? `\nConceito em foco: ${args.skill}.` : ""}${args.materialSummary ? `\n\nMaterial do aluno (use os termos e exemplos dele):\n${args.materialSummary}` : ""}${args.vocabulary?.length ? `\n\nTERMOS DO MATERIAL — escreva exatamente assim, SEM traduzir (pode pôr a tradução entre parênteses): ${args.vocabulary.slice(0, 12).join(", ")}.` : ""}
 
 REPRESENTAÇÃO DECIDIDA: ${args.instruction}
 ${FIELDS[args.id]}
 
 check (OBRIGATÓRIO em toda representação): UMA pergunta curta que exige APLICAR o conceito (não "entendeu?", não "quer outro exemplo?"). Não dê a resposta dela.
-Seja curto — é uma reexplicação focada, não uma aula. Escreva no idioma do aluno (${args.language ?? "português"}). Não cite trechos entre aspas atribuídos ao material.`,
+Seja curto — é uma reexplicação focada, não uma aula. Escreva no idioma do aluno (${args.language ?? "português"}). Não cite trechos entre aspas atribuídos ao material.${(() => {
+        const b = adminDirectivesBlock(args.directives ?? [])
+        return b ? `\n\n${b}` : ""
+      })()}`,
       messages: args.messages,
     })
     const normalized = representationSchema.parse(object ?? {})
+    const lost = missingTerms(normalized, requiredTerms(args.vocabulary ?? [], args.messages, args.materialText))
+    if (lost.length > 0) {
+      console.warn("[atenis] representação traduziu termos do material", args.id, JSON.stringify(lost))
+      return null
+    }
     if (isComplete(args.id, normalized)) return normalized
     console.warn("[atenis] representação incompleta", args.id, JSON.stringify(object).slice(0, 300))
     return null
@@ -193,10 +277,13 @@ Seja curto — é uma reexplicação focada, não uma aula. Escreva no idioma do
   }
 }
 
+// Regra 15 (recuperação ativa): "Resolva sem voltar para cima." A ordem vem
+// do SERVIDOR no rótulo da atividade — medido com modelo real (28/12/2026):
+// 0 de 3 reexplicações pediam recuperação quando isso ficava com o modelo.
 const L: Record<string, { opener: string; analogy: string; mapping: string; real: string; example: string; turn: string }> = {
-  pt: { opener: "Vou explicar de outro jeito.", analogy: "Analogia", mapping: "Mapeamento", real: "No conceito real", example: "Exemplo", turn: "Sua vez" },
-  en: { opener: "Let me explain it another way.", analogy: "Analogy", mapping: "Mapping", real: "In the real concept", example: "Example", turn: "Your turn" },
-  es: { opener: "Te lo explico de otra manera.", analogy: "Analogía", mapping: "Correspondencia", real: "En el concepto real", example: "Ejemplo", turn: "Tu turno" },
+  pt: { opener: "Vou explicar de outro jeito.", analogy: "Analogia", mapping: "Mapeamento", real: "No conceito real", example: "Exemplo", turn: "Sua vez, sem voltar à explicação" },
+  en: { opener: "Let me explain it another way.", analogy: "Analogy", mapping: "Mapping", real: "In the real concept", example: "Example", turn: "Your turn, without scrolling back up" },
+  es: { opener: "Te lo explico de otra manera.", analogy: "Analogía", mapping: "Correspondencia", real: "En el concepto real", example: "Ejemplo", turn: "Tu turno, sin volver a la explicación" },
 }
 
 const cell = (s: string) => s.replace(/\|/g, "/").replace(/\s+/g, " ").trim()
@@ -245,6 +332,7 @@ export function renderRepresentation(id: RepresentationId, o: RepresentationObje
       break
   }
   if (id !== "analogia" && o.takeaway.trim()) parts.push(o.takeaway.trim())
+  if (id !== "exemplo" && o.example.trim()) parts.push(`**${t.example}:** ${o.example.trim()}`)
   const check = o.check.trim().length >= 3 ? o.check.trim() : fallbackCheck(o.concept, language)
   parts.push(`**${t.turn}:** ${check}`)
   return parts.join("\n\n")

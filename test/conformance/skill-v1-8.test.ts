@@ -100,14 +100,14 @@ export const EVIDENCE: Record<number, Array<[string, string]>> = {
   5: [["test/adaptive/evaluator-pipeline.test.ts", "interpretação de trecho vai DIRETO ao avaliador mais capaz"]],
   6: [["test/chat/real-flow.test.ts", "cada tipo tem conduta própria"]],
   7: [["test/adaptive/evaluator-pipeline.test.ts", ""]],
-  8: [["test/chat/real-flow.test.ts", "fase de ensino exige exercício e proíbe devolver a condução"]],
+  8: [["test/chat/real-flow.test.ts", "fase de ensino exige exercício e proíbe devolver a condução"], ["test/adaptive/representation.test.ts", "regra 8: toda representação exige um exemplo resolvido"], ["test/live-model/real-model.live.ts", "R8/R15: diagnóstico → ensino"]],
   9: [["test/chat/real-flow.test.ts", "confusão NÃO é tratada como resposta errada (não gera evidência)"]],
   10: [["test/chat/real-flow.test.ts", "a representação escolhida pelo SERVIDOR é montada pelo servidor: tabela é tabela"]],
   11: [["test/adaptive/representation.test.ts", "analogia SEM mapeamento continua incompleta"]],
   12: [["test/adaptive/representation.test.ts", "tabela não oferece campo de texto livre"]],
   13: [["test/adaptive/turn-engine.test.ts", "terminar com exercício conta"]],
   14: [["test/chat/real-flow.test.ts", "sobe com acerto, desce com erro e não volta ao básico à toa"]],
-  15: [["test/adaptive/retrieval.test.ts", ""]],
+  15: [["test/adaptive/retrieval.test.ts", ""], ["test/adaptive/representation.test.ts", "regra 15: a atividade pede recuperação sem voltar à explicação"], ["test/live-model/real-model.live.ts", "R8/R15: diagnóstico → ensino"]],
   16: [["test/adaptive/turn-engine.test.ts", "teach"]],
   17: [["test/chat/real-flow.test.ts", "erro recorrente é detectado a partir de 3 ocorrências"]],
   18: [["test/adaptive/pedagogical-phase.test.ts", "com 2+ habilidades, INTEGRA"]],
@@ -115,15 +115,15 @@ export const EVIDENCE: Record<number, Array<[string, string]>> = {
   20: [["test/adaptive/simulation.test.ts", "numera as questões e mostra o trecho do banco acima de cada uma"]],
   21: [["test/adaptive/turn-engine.test.ts", "uma linha por questão, com resultado e diagnóstico"]],
   22: [["test/adaptive/turn-engine.test.ts", "mapa com os quatro estados e aviso de que não é garantia"]],
-  23: [["test/adaptive/turn-engine.test.ts", ""]],
-  24: [["test/adaptive/evaluator-pipeline.test.ts", "imprecisão conhecida que troca o conceito"]],
-  25: [["test/adaptive/turn-engine.test.ts", "diretivas de admin entram só desta conversa"]],
+  23: [["test/adaptive/turn-engine.test.ts", ""], ["test/adaptive/representation.test.ts", "regra 23 na representação"], ["test/live-model/real-model.live.ts", "R23: pergunta com o termo em inglês mantém o termo"]],
+  24: [["test/adaptive/evaluator-pipeline.test.ts", "imprecisão conhecida que troca o conceito"], ["test/live-model/real-model.live.ts", "S13: informal certo é aceito sem corrigir forma"]],
+  25: [["test/adaptive/turn-engine.test.ts", "diretivas de admin entram só desta conversa"], ["test/live-model/real-model.live.ts", "admin instala diretiva; o modelo a segue"]],
   26: [["test/chat/real-flow.test.ts", "devolve a pergunta pendente e não gera outra"]],
   27: [["test/adaptive/pedagogical-phase.test.ts", "'pronto' (revisão final) só depois de um SIMULADO aprovado"]],
   28: [["test/adaptive/pedagogical-phase.test.ts", ""]],
   29: [["test/chat/real-flow.test.ts", "só uma RESPOSTA é avaliada"]],
-  30: [["test/conformance/route-constitution.test.ts", "id de missão ANTIGA"], ["test/conformance/route-constitution.test.ts", "lousa na missão atual: o avaliador recebe a IMAGEM"]],
-  31: [["test/conformance/route-constitution.test.ts", "pergunta nova gravada ⇒ missão nova"]],
+  30: [["test/conformance/route-constitution.test.ts", "id de missão ANTIGA"], ["test/conformance/route-constitution.test.ts", "lousa na missão atual: o avaliador recebe a IMAGEM"], ["test/conformance/skill-v1-8.test.ts", "questão pendente IMPERATIVA"], ["test/live-model/real-model.live.ts", "cartão: resposta pela missão atual é avaliada"]],
+  31: [["test/conformance/route-constitution.test.ts", "pergunta nova gravada ⇒ missão nova"], ["test/live-model/real-model.live.ts", "regra 31 em todos os turnos"]],
 }
 
 describe("Regra 1 — SOURCE-BOUND LEARNING", () => {
@@ -463,6 +463,15 @@ describe("Regra 26 — CONTINUITY RULE", () => {
     expect(TE.classifyTurn("ok", { hasLastEvaluated: false })).toBe("continuation")
     expect(repeatPendingQuestion(q, "pt")).toContain(q)
   })
+  it("questão pendente IMPERATIVA (sem '?') do estado também é reapresentada (medido 28/12: virava questão nova)", () => {
+    const q = "Na equação 2x - 4 = 10, identifique os coeficientes e o termo independente."
+    expect(repeatPendingQuestion(q, "pt", { fromState: true })).toContain(q)
+    // fallback (última fala do tutor, estado não salvo): verbo de atividade no início da frase conta
+    const imp = "Identifique os coeficientes da equação 2x - 4 = 10."
+    expect(repeatPendingQuestion(imp, "pt")).toContain(imp)
+    // controle: fala do tutor sem atividade nenhuma não é tratada como questão
+    expect(repeatPendingQuestion("Ótimo, terminamos por hoje.", "pt")).toBeNull()
+  })
 })
 
 describe("Regra 27 — STOP CONDITIONS", () => {
@@ -552,6 +561,13 @@ describe("Regra 30 — INTERACTIVE UI PROTOCOL (adaptado ao Atenis Web)", () => 
     expect(ms.item).toBe("5x - 3 = 12")
     expect(ms.title).toMatch(/^Missão 7 — Exercício/)
     expect(ms.question).toMatch(/5x - 3 = 12/)
+  })
+  it("o rótulo da atividade no texto ('Sua vez, sem voltar à explicação:') não vira resíduo no cartão", () => {
+    const rep = "| | a | b |\n|---|---|---|\n| **X** | 1 | 2 |\n\n**Exemplo:** 3x + 2 = 11 → x = 3\n\n**Sua vez, sem voltar à explicação:** Resolva 2x − 1 = 7. Quanto vale x?"
+    expect(M.missionFromPending({ ...pending, kind: "exercise", question: rep }, "pt")!.question).toBe("Resolva 2x − 1 = 7. Quanto vale x?")
+    expect(M.missionFromPending({ ...pending, kind: "exercise", question: "**Your turn, without scrolling back up:** Solve 2x = 6. What is x?" }, "en")!.question).toBe("Solve 2x = 6. What is x?")
+    // Controle: pergunta que só CONTÉM "sua vez" no meio fica intacta.
+    expect(M.missionFromPending({ ...pending, kind: "exercise", question: "É a sua vez de jogar: quantas peças restam?" }, "pt")!.question).toBe("É a sua vez de jogar: quantas peças restam?")
   })
   it("controle: trecho colado na pergunta (antes ou depois) continua sendo o item", () => {
     const before = "Explicação com outra citação:\n\n> Frase da aula que não é o item.\n\nMais aula.\n\n> As casas suspiravam de cansaço.\n\nQue recurso aparece no trecho acima?"

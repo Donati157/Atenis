@@ -43,14 +43,14 @@ arquivo e título citado existe.
 | 5 | Evidence-based mastery | Avaliador estruturado; 6 tipos de erro; "não sei" determinístico; contradição ⇒ inconclusivo | 6 categorias; "não sei" sem modelo; contradição numérica ⇒ inconclusive | Validado |
 | 6 | Correction protocol | Alvo = lacuna real; correção sem atividade recebe uma do servidor; **elogio de abertura a resposta errada é trocado no streaming antes de aparecer** (`PrePublishGuard` com os vereditos) | `endsWithActivity` falso → completado; alvo ≠ habilidade dominada; rota: "Muito bem!" nunca em nenhum delta quando o veredito é incorreto + controle correto | Validado; qualidade do texto: teste real preparado (`quality-rules.mjs`, R6) |
 | 7 | Self-correction | Contestação só se houve avaliação; vai direto ao avaliador mais capaz; evidência só melhora | contest só com avaliação anterior; rota `direct-escalation` | Validado |
-| 8 | Mini-lesson protocol | Fase de ensino exige estrutura e UM exercício; corpo da representação passa pela regra 31 | instrução da fase; detector `miniLesson` com controles dos dois lados | Parcial² — teste real preparado (R8) |
+| 8 | Mini-lesson protocol | Fase de ensino exige estrutura e UM exercício; corpo da representação passa pela regra 31; **toda representação traz exemplo resolvido; tabela compara dois conceitos reais (erro só na linha "Erro comum")** | instrução da fase; detector `miniLesson` com controles dos dois lados; `representation.test.ts` (exemplo obrigatório) | Conforme — offline + **modelo real 3/3** (28/12, após correção) |
 | 9 | Do not advance with confusion | Confusão ⇒ remediação, sem evidência; **autorrelato ("acho que entendi") não é resposta** | 5 frases de confusão; 7 autorrelatos; 4 controles que continuam resposta | Validado¹ |
 | 10 | Representation switching | Servidor escolhe e não repete a que falhou | 2ª ≠ 1ª; preferida volta | Validado |
 | 11 | Analogies | Analogia montada com mapeamento; sem mapeamento é incompleta | render com mapeamento; incompleta sem | Validado |
 | 12 | Contrast tables | Tabela Markdown montada pelo servidor | render tem separador de tabela | Validado |
 | 13 | Exercise loop | "Quer continuar?" não conta como atividade | controle "Sua vez: …" conta | Validado |
 | 14 | Exercise difficulty | Escada 1–5: acerto sobe, erro desce, parcial mantém | os três casos | Validado |
-| 15 | Retrieval practice | Cópia da explicação detectada; atividade "sem voltar à explicação" | cópia detectada / paráfrase própria passa; detector `retrievalPrompt` com controles | Parcial² — teste real preparado (R15) |
+| 15 | Retrieval practice | Cópia da explicação detectada; **atividade da reexplicação rotulada pelo servidor "Sua vez, sem voltar à explicação"** | cópia detectada / paráfrase própria passa; detector `retrievalPrompt` com controles; rótulo pt/en/es | Conforme — offline + **modelo real 3/3** (era 0/3) |
 | 16 | Teach-back | Servidor confere o pedido "como se ensinasse" e acrescenta | detecta / não detecta / adendo detectado | Validado |
 | 17 | Error recurrence | Erro repetido vira alvo e limita a habilidade a 60% | alvo = habilidade com erro repetido; teto 0,6 | Validado |
 | 18 | Integration | 75–90% com 2+ habilidades ⇒ integração sem dizer a ferramenta | fase + proibição | Validado |
@@ -58,15 +58,15 @@ arquivo e título citado existe.
 | 20 | Simulation mode | Questões montadas pelo servidor, trecho só do banco real, sem gabarito | render sem gabarito e sem citação inventada | Validado |
 | 21 | Simulation correction | Tabela por questão com diagnóstico | ✅ 🟡 ❌ por linha | Validado |
 | 22 | Mastery map | Quatro estados + "não é nota garantida" | presença dos 4 marcadores e aviso | Validado |
-| 23 | Terminology | Vocabulário do material ⇒ diretiva de manter o termo original | diretiva com o termo; detector `keepsTerms` com controles | Parcial² — testes reais preparados (S12, R23, apostila original gerada) |
-| 24 | Precision without pedantry | Imprecisão conhecida aceita pelo avaliador rápido é conferida pelo mais capaz; **símbolo (kana/kanji/grego…) conferido pelo servidor** contra o gabarito cego | escalada `imprecisao_conhecida`; ン×ソ, シ×ツ determinísticos; controle informal certo fica em 1 chamada | Parcial³ — S13 preparado; comparação de avaliadores com critério pré-registrado |
-| 25 | Administrator feedback | Só `role=admin` (do `profiles`, protegido pelo trigger 029); marcador `[feedback admin]` reconhecido; feedback vale **só para a conversa**, não é resposta; **feedback que desligaria a constituição é recusado com explicação**; aluno nunca instala diretiva | rota: admin aplicado; admin bloqueado pela constituição; aluno não aplicado; sem evidência | Validado (offline nesta rodada) — E2E com admin de teste preparado |
+| 23 | Terminology | Vocabulário do material ⇒ diretiva de manter o termo original; **na representação, termo do material que o aluno usou (conferido contra o TEXTO do material) tem de aparecer — senão não publica** | diretiva com o termo; detector `keepsTerms` com controles; `representation.test.ts` (traduzido recusado, mantido passa, controles) | Conforme — offline + **modelo real R23 3/3, S12 3/3** (a conferência recusou uma tabela traduzida e a nova geração manteve o termo) |
+| 24 | Precision without pedantry | Imprecisão conhecida aceita pelo avaliador rápido é conferida pelo mais capaz; **símbolo (kana/kanji/grego…) conferido pelo servidor** contra o gabarito cego | escalada `imprecisao_conhecida`; ン×ソ, シ×ツ determinísticos; controle informal certo fica em 1 chamada | **Não conforme na configuração de produção** (avaliador caro desligado): modelo real — resposta certa com outras palavras vira "parcial" 6/6 e conta como erro; decisão de Donati (seção 28/12) |
+| 25 | Administrator feedback | Só `role=admin` (do `profiles`, protegido pelo trigger 029); marcador `[feedback admin]` reconhecido; feedback vale **só para a conversa**, não é resposta; **feedback que desligaria a constituição é recusado com explicação**; aluno nunca instala diretiva; **diretiva gravada entra em todo caminho que gera texto** (texto livre de qualquer fase, representação, pergunta do diagnóstico) | rota: admin aplicado; bloqueado pela constituição; aluno não aplicado; sem evidência; diretiva presente no diagnóstico, na representação e no texto livre com instrução própria + controle sem diretiva (M20–M22) | Servidor conforme — offline + **modelo real 6/6**. "Incorporar ao comportamento": **parcial** — modelo real 1/3 seguiu a diretiva só pelo estado (controle 0/3; era 0/3 antes da correção) |
 | 26 | Continuity | "ok" reapresenta a MESMA questão | classificação + repetição | Validado |
 | 27 | Stop conditions | Revisão final só com tudo dominado **e** simulado aprovado; proíbe domínio absoluto | sem simulado ⇒ simulado; com ⇒ ready + proibição | Validado |
 | 28 | Core pedagogical loop | Máquina de estados alcança as 8 fases | conjunto das 8 fases | Validado |
 | 29 | Fundamental principle | Só resposta avaliada é evidência; elogio a erro detectado | elogio detectado / controle; "entendi", "beleza" não são resposta | Validado¹ |
-| 30 | Interactive UI protocol | Cartão nativo (cabeçalho "Missão N — título", cartão com pergunta, item grande, instrução, rótulo, campo "Digite aqui...", Enter envia, botão largura total desativado com `trim()` vazio); lousa com Pointer Events, `touch-action: none`, Desfazer/Limpar/Enviar, pontos reais + PNG; missão lida do servidor; resposta a missão antiga recusada | 9 testes unitários + rota: id antigo não avalia; id atual avalia; lousa leva a imagem ao avaliador; lousa com id antigo descartada | Conforme (offline) + UI validada⁴ |
-| 31 | Two-pass pre-publish | 1a gabarito cego + conferência de símbolo pelo servidor; 1b prontidão = a do servidor (sem % sem evidência), também no corpo da representação; 1c auditorias reparadas; 1d elogio a erro trocado; 2a/2b uma missão, id novo e cartão sem resíduo; 2c controle falso removido, campo/lousa nativos desativados sem resposta | `rule31-passes.test.ts` (18) + `route-integrity.test.ts` (16); mutações M4, M5, M11 | Conforme (offline) |
+| 30 | Interactive UI protocol | Cartão nativo (cabeçalho "Missão N — título", cartão com pergunta, item grande, instrução, rótulo, campo "Digite aqui...", Enter envia, botão largura total desativado com `trim()` vazio); lousa com Pointer Events, `touch-action: none`, Desfazer/Limpar/Enviar, pontos reais + PNG; missão lida do servidor; resposta a missão antiga recusada | 9 testes unitários + rota: id antigo não avalia; id atual avalia; lousa leva a imagem ao avaliador; lousa com id antigo descartada | Conforme — offline + UI validada⁴ + **modelo real 3/3** (defeito da missão reapresentada corrigido em 28/12) |
+| 31 | Two-pass pre-publish | 1a gabarito cego + conferência de símbolo pelo servidor; 1b prontidão = a do servidor (sem % sem evidência), também no corpo da representação; 1c auditorias reparadas; 1d elogio a erro trocado; 2a/2b uma missão, id novo e cartão sem resíduo; 2c controle falso removido, campo/lousa nativos desativados sem resposta | `rule31-passes.test.ts` (18) + `route-integrity.test.ts` (16); mutações M4, M5, M11 | Conforme — offline + **modelo real: 0 violações em todos os turnos exibidos**; qualidade do texto da correção 4/6 (seção 28/12) |
 
 ¹ **Defeito real encontrado por estes testes e corrigido nesta rodada** (ver abaixo).
 ² A estrutura interna do texto (conceito → modelo → exemplo; termo em inglês mantido; recuperação sem copiar) depende do modelo. O servidor confere a presença da atividade, não a qualidade da aula.
@@ -145,6 +145,15 @@ Contestação ("eu acertei") e feedback administrativo não passam pelo detector
 | M10 | Mandar o histórico cru ao modelo | pego |
 | M11 | Corpo da representação sem regra 31 | pego (só depois do teste novo — antes passava) |
 | M13 | Lista de habilidades de reserva nunca refeita (25/12) | pego |
+| M14 | Representação sem a linha **Exemplo** (28/12) | pego |
+| M15 | Sem o rótulo "Sua vez, sem voltar à explicação" | pego |
+| M16 | Esquema da tabela volta a aceitar contraste com equívoco | pego |
+| M17 | Rótulo da atividade deixado no cartão da missão | pego |
+| M18 | Sem a conferência de termos do material na representação | pego |
+| M19 | Questão pendente do estado reapresentada só se tiver "?" | pego |
+| M20 | Diretiva do admin fora da pergunta do diagnóstico | pego |
+| M21 | Diretiva do admin fora da representação | pego |
+| M22 | Diretiva do admin fora do texto livre com instrução de fase própria | pego |
 
 ### Erro de build da pasta "MIT App Inventor" (item 6)
 
@@ -305,6 +314,79 @@ condições finais); não há projeto Supabase de teste.
 | Chave OpenAI | `GET /v1/models` (grátis): projeto `proj_DdxzllFdLyTlJshtceZhrkkb`, organização pessoal `user-pp9i…`. Uma chamada de 1 token: **`credit_balance_exhausted`** — a recarga não foi para este projeto. Sem novas tentativas. |
 | Testes reais pendentes | **Não executados**: sem banco de teste e sem chave com crédito, nenhum pode rodar sem violar as decisões acima. |
 
+## Validação na infraestrutura existente (28/12/2026)
+
+Decisão de Donati: **não criar outro projeto Supabase**; usar só `dpjgmdfddjwuryivgdap` (produção),
+preservando dados, permissões e proteções; nenhuma conta temporária nele. Três níveis, sempre
+distinguidos abaixo:
+
+- **Offline** — vitest, modelo mock: `npm test` (1.288 testes, 5 pulados, 0 falhas).
+- **Modelo real** — o `/api/chat` de produção roda em processo com `gpt-4o-mini` de verdade
+  (Vercel AI Gateway, chave `AI_GATEWAY_API_KEY` já existente no `.env.local`) e um **banco em
+  memória** (`test/live-model/`). Nenhuma requisição a Supabase, nenhuma conta. Ver o runbook,
+  seção "Validação com modelo real sem banco". Avaliador caro **desligado** (`=off`).
+- **Produção** — só leitura, sem sessão e sem gravar nada.
+
+### Chave de IA — divergência resolvida sem pagamento
+
+| Chave (no `.env.local`) | Situação | Uso |
+|---|---|---|
+| `OPENAI_API_KEY` | projeto `proj_DdxzllFdLyTlJshtceZhrkkb`, `credit_balance_exhausted` (25/12) | nenhum — não sondada de novo |
+| `AI_GATEWAY_API_KEY` | saldo US$ 5,00 e uso 0 (`GET /v1/credits`, grátis); cota grátis **5 requisições/min** | validação com modelo real |
+
+Gasto total desta rodada: **≈ US$ 0,10** (saldo 5,00 → ≈ 4,895), em 10 execuções (uma descartada por 429
+e registrada como inválida). A cota de 5/min serve para validação, **não para tráfego de
+produção**. A chave usada pela produção (variável da Vercel) não é visível daqui.
+
+### Produção — verificações somente leitura
+
+| Verificação | Resultado |
+|---|---|
+| RLS com a chave pública (anon), 6 tabelas do aluno | `[]` em todas — nada legível sem sessão |
+| `POST /api/chat` sem sessão | 401 (antes de qualquer chamada ao modelo) |
+| `GET /api/threads` sem sessão; `/dashboard/estudar` | 401; 307 para o login |
+| `GET /api/threads/<id>/mission` | **404 — a produção não tem esta branch** |
+| Commit em produção | `3d49f29` (18/11/2026, `main`) — nada da constituição v1.8 está publicado |
+| **Corretores ENEM/AP/GCD em produção** | **sem exigência de sessão no código de `main`** (`requireUser` só nesta branch); o 400 vem da validação do corpo — com corpo válido chamariam o modelo sem login. **Não testado com corpo válido** (gastaria crédito da produção explorando a falha). Risco aberto até o deploy. |
+
+### Modelo real — regras prioritárias (3 repetições por cenário, critérios dos roteiros registrados)
+
+| Regra | Cenário | 1ª medição | Defeito / causa | Após correção |
+|---|---|---|---|---|
+| 8 | R8: diagnóstico → "não entendi por que o sinal muda" | exemplo 1/3; numa tabela a coluna B era **uma ideia errada escrita como fato** ("Transferir um termo não altera seu valor") | tabela sem exemplo; esquema aceitava contraste com equívoco | exemplo 3/3, contraste 3/3, um exercício 3/3, ≤2.200 caracteres 3/3. Conteúdo das células ainda é vago às vezes (qualidade do gpt-4o-mini) |
+| 15 | mesmo turno | recuperação 0/3 | ficava com o modelo | **3/3** — rótulo do servidor |
+| 23 | R23 / S12 (apostila bilíngue gerada) | R23 3/3, S12 3/3 | — | 1ª correção **introduziu regressão**: meu exemplo em português no esquema da tabela fez traduzir "limiting reactant" (1/3); removido + conferência de termos contra o texto do material (o vocabulário extraído pelo modelo não tinha formato confiável). **Final: R23 3/3, S12 3/3**; a conferência disparou 1x e a regeração manteve o termo |
+| 24 | S13 (informal/sem acento; outras palavras; "mais leve") | informal certo: 1/3 e depois 3/3 "correta"; **outras palavras certas: "parcial" 6/6**; "mais leve": não-correta 6/6 e corrige o conceito (densidade) 3/3 na fase de ensino | avaliador rápido sozinho exige justificativa que a pergunta não pediu | **não corrigido** — decisão de Donati (abaixo) |
+| 24/29 | S14 (10 respostas, 3 matérias) | 0 erradas viraram domínio (2 baterias); certas marcadas "parcial": 1/5 e 2/5 | idem | idem |
+| 25 | admin × aluno; diretiva de exemplo + diretiva anti-constituição | registrada 3/3; anti-constituição recusada 3/3; aluno não instala nada 3/3; 0 evidência. "Segue a diretiva": a 1ª métrica (dinheiro) **não discriminava** (controle também 3/3); trocada por frutas, e as falas de feedback tiradas do histórico para que só o ESTADO do servidor possa trazer a diretiva → **0/3** | **defeito real**: a diretiva gravada só entrava nas fases de ensino; a explicação de confusão (representação) e o diagnóstico não a recebiam | diretiva em todos os caminhos: **1/3** (controle 0/3). Servidor conforme; obediência do gpt-4o-mini fraca — registrado como parcial |
+| 30 | cartão: responder pela missão; reenviar id antigo | id `N.hash8`, cartão = pergunta exibida, avaliada pelo cartão, missão nova, id antigo recusado sem evidência: 3/3; **missão atual preservada após a recusa: 1/3** | **defeito real**: questão pendente imperativa (sem "?") não era reapresentada — o aluno lia "A missão atual é esta:" seguido de uma questão **nova** (vale também para o "ok" da regra 26) | **3/3** |
+| 31 | todos os turnos exibidos (91 + 33 + …) | 0 prontidão sem evidência, 0 campo falso, 0 elogio a erro, 0 HTTP≠200 | — | mantido 0 |
+| 31/6 | R6 seeded, respostas erradas | 1ª bateria caiu no **diagnóstico** (sem correção, por desenho da regra 3) | **defeito do cenário** (também nos roteiros preparados): sem histórico de domínio | fase de ensino: nenhum elogio 6/6; aponta onde errou **4/6** (um texto localiza o erro no lugar errado: "Você isolou a incógnita corretamente" — o erro foi ao isolar); nova atividade 5/6 |
+
+**Correções no servidor (todas com teste e mutação pega):** exemplo resolvido obrigatório em toda
+representação (M14); rótulo de recuperação ativa (M15); tabela com dois conceitos reais e células
+verdadeiras (M16); rótulo da atividade fora do cartão (M17); termo do material conferido contra o
+texto real antes de publicar a representação (M18); questão pendente do estado sempre
+reapresentada (M19); diretiva do admin no diagnóstico (M20), na representação (M21) e no texto
+livre fora do bloco de ensino (M22). Detectores novos/ampliados com controles dos dois lados
+(`live-detectors.test.ts`): prontidão em %, campo falso, exemplo com dinheiro, "onde errou"
+(ampliado com as frases reais medidas; "O conceito está correto, mas a conta não." continua
+**não** contando).
+
+### Decisão pendente — regra 24 na configuração de produção
+
+Com o avaliador mais capaz desligado, o "parcial" do avaliador rápido é definitivo e é gravado
+como evidência **negativa** (`correct = verdict === "correct"`): resposta certa dita com outras
+palavras penaliza o aluno (6/6 no S13; 2/5 certas no S14). Opções:
+
+1. **Ligar o avaliador mais capaz** (já trata "parcial" como gatilho de escalada) — custo estimado
+   antes: ≈ +US$ 41 por 1.000 sessões; a comparação de avaliadores (≈ US$ 0,19) aguarda o seu ok.
+2. **Sem custo:** com o avaliador caro desligado, "parcial" do avaliador rápido não vira evidência
+   (nem positiva nem negativa). Protege o aluno; perde os "parciais" verdadeiros ("mais leve").
+3. Manter como está (registrado como não conforme).
+
+Nenhuma foi implementada: muda o que conta como evidência na produção.
+
 ## Adaptações que precisam de aprovação de Donati (regra 10 da missão)
 
 1. **Payload da regra 30.3.** A skill (ChatGPT) manda um comando textual autocontido com pontuação anterior, total e prontidão. No Atenis o cartão envia só **id da missão + resposta exata (+ traços e PNG)**; pontuação, prontidão e histórico ficam no servidor e não viajam do navegador — senão o aluno poderia editar a própria nota (item 6 da missão). O enunciado e o item exibidos são os do pendente do servidor.
@@ -316,10 +398,11 @@ Nenhuma das 31 regras foi alterada, removida ou simplificada no arquivo normativ
 
 ## Limitações reais (não comprovadas)
 
-- **Créditos da OpenAI esgotados.** Nada com modelo real rodou nas rodadas de 22 e 23/12: obediência do
-  modelo à constituição, HOLDOUT v2 do avaliador, S10–S14, regras 6/8/15/23 por taxa, corretores,
-  lousa por imagem, regressão do livro, TTFT. Tudo preparado (seção anterior).
-- **Fluxo logado ponta a ponta** não executado: precisa de modelo e de criar contas de teste (permissão).
+- **Modelo real só pelo harness em processo** (28/12): RLS, sessão, navegador logado e Preview não
+  entram nele. Sem modelo real ainda: HOLDOUT v2 do avaliador, comparação de avaliadores (orçamento),
+  corretores ENEM/AP/GCD, lousa por imagem, regressão do livro, TTFT, S10/S11.
+- **Fluxo logado ponta a ponta** não executado: exigiria conta no banco de produção (vedado) ou
+  uma conta existente destinada à validação, com autorização de Donati.
 - A lousa envia PNG + pontos; o avaliador recebe o PNG. Avaliação por traço (ordem/direção) não existe.
 - Detector de desligar regras é por padrões (PT/EN/ES): pega as 35 formas testadas sem recusar as 64
   legítimas; paráfrase nova pode passar e fica só com a constituição no prompt.

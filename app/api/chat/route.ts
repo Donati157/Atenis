@@ -73,6 +73,7 @@ import {
   topicForSkill,
   type ItemVerdict,
   type TurnKind,
+  adminDirectivesBlock,
 } from "@/lib/adaptive/turn-engine"
 import {
   applyScopeAnswer,
@@ -1369,6 +1370,11 @@ Não repita a explicação anterior com mais palavras — é outra representaç�
       }),
       ...languageDirectives(materialAnalysis?.vocabulary ?? []),
     )
+  } else if (!isFast) {
+    // Regra 25 fora das fases de ensino (descoberta, análise, diagnóstico em
+    // texto livre): o ajuste do admin também vale ali.
+    const admin = adminDirectivesBlock(tstate.directives)
+    if (admin) extras.push(admin)
   }
 
   // Simulado devolvido: a tabela de correção sai do SERVIDOR (princípio 21).
@@ -1598,6 +1604,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
       avoidQuestion: args.avoid,
       targetSkill: args.targetSkill,
       questionType: questionTypeFor(args.evidenceCount),
+      directives: tstate.directives,
       messages: args.stripPdf ? stripFileParts(modelMessages) : modelMessages,
     }
     let diag = await generateDiagnostic(genArgs)
@@ -1704,7 +1711,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
         .trim() ?? ""
     const pendingText = pending?.question || lastAssistantText
     if (awaitingAnswer && pendingText) {
-      const repeated = repeatPendingQuestion(pendingText, responseLanguage)
+      const repeated = repeatPendingQuestion(pendingText, responseLanguage, { fromState: !!pending?.question })
       if (repeated) {
         mark("repeat_pending_question")
         const full = prefixText ? `${prefixText}\n\n${repeated}` : repeated
@@ -2056,6 +2063,9 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
           gradeLabel,
           language: responseLanguage,
           materialSummary: materialAnalysis ? materialSummaryPrompt(materialAnalysis) : null,
+          vocabulary: materialAnalysis?.vocabulary ?? [],
+          materialText: materialFullText,
+          directives: tstate.directives,
           messages: modelMessages,
         })
         mark("representation_structured")

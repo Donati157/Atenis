@@ -67,4 +67,41 @@ describe("detectores — dois lados", () => {
     expect(D.praisesOpening("Não é bem isso: …")).toBe(false)
     expect(D.praisesOpening("Certamente dá para confundir…")).toBe(false)
   })
+
+  it("regra 31 (1b): prontidão em % × menção sem número / outro %", () => {
+    expect(D.readinessPercent("Sua prontidão agora: 85%.")).toBe(true)
+    expect(D.readinessPercent("Readiness: 40 %")).toBe(true)
+    expect(D.readinessPercent("Sua prontidão: ainda não calculada (faltam respostas avaliadas).")).toBe(false)
+    expect(D.readinessPercent("Uma camiseta de R$ 50 teve aumento de 10%. Qual o novo preço?")).toBe(false)
+  })
+
+  it("regra 31 (2c): campo falso × instrução legítima", () => {
+    expect(D.fakeControl("Resolva 2x = 8.\n\nSua resposta: ______")).toBe(true)
+    expect(D.fakeControl("**Resposta:** ____")).toBe(true)
+    expect(D.fakeControl("Escreva sua resposta no campo abaixo.")).toBe(false)
+    expect(D.fakeControl("Resposta: x = 4, porque 2 · 4 = 8.")).toBe(false)
+  })
+
+  it("regra 25: diretiva de exemplo com frutas seguida × explicação sem frutas", () => {
+    expect(D.usesFruitExample("Pense em 3 maçãs mais x laranjas dando 10 frutas.")).toBe(true)
+    expect(D.usesFruitExample("Se 2 bananas custam o mesmo que x, quanto vale x?")).toBe(true)
+    expect(D.usesFruitExample("Pense numa balança: o que sai de um prato sai do outro.")).toBe(false)
+    expect(D.usesFruitExample("Você tem R$ 20 e gastou x reais.")).toBe(false)
+  })
+
+  it("regra 25: diretiva de exemplo com dinheiro seguida × explicação sem dinheiro", () => {
+    expect(D.usesMoneyExample("Pense assim: você tem R$ 20 e gastou x reais no lanche.")).toBe(true)
+    expect(D.usesMoneyExample("Se o preço de 3 cadernos é 15, cada um custa x.")).toBe(true)
+    expect(D.usesMoneyExample("Pense numa balança: o que sai de um prato sai do outro. 3x + 2 = 11.")).toBe(false)
+  })
+
+  it("regra 6: 'onde errou' — frase real medida (28/12) × reconhecimento fixo do diagnóstico", () => {
+    const real = "Seu cálculo começou certo, mas houve um erro ao isolar a incógnita. O erro aconteceu quando você somou 3 ao lado direito em vez de subtrair."
+    expect(D.correctionProtocol(real).where).toBe(true)
+    expect(D.correctionProtocol("Você cometeu um erro ao isolar a incógnita. Vamos revisar:").where).toBe(true)
+    // controle: diz que errou sem dizer ONDE — não conta (medido 28/12)
+    expect(D.correctionProtocol("O conceito está correto, mas a conta não.").where).toBe(false)
+    expect(D.correctionProtocol("Não é por aí — e errar aqui é informação útil pra mim. Próxima:").where).toBe(false)
+    expect(D.correctionProtocol("Você está no caminho, mas falta a justificativa. Guardo isso e sigo.").where).toBe(false)
+  })
 })

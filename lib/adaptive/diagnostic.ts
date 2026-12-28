@@ -19,6 +19,7 @@
 // servidor a transmite assim que o objeto fecha.
 
 import { generateObject } from "ai"
+import { adminDirectivesBlock, endsWithActivity } from "@/lib/adaptive/turn-engine"
 import { z } from "zod"
 import type { LanguageModel } from "ai"
 
@@ -274,13 +275,21 @@ const NUDGE: Record<string, string> = {
 export function repeatPendingQuestion(
   previousAssistantText: string,
   language: string | null,
+  opts: { fromState?: boolean } = {},
 ): string | null {
   const text = previousAssistantText.trim()
   if (text.length === 0) return null
   const lang = language && NUDGE[language] ? language : "pt"
-  // Só reaproveita se a mensagem anterior de fato continha uma questão.
-  const hasQuestion = /\?/.test(text) || /^>/m.test(text)
-  if (!hasQuestion) return null
+  // A questão PENDENTE do estado é uma questão por definição — o servidor a
+  // gravou como tal. Medido com modelo real (28/12/2026): "Na equação
+  // 2x - 4 = 10, identifique os coeficientes…" (imperativa, sem "?") não era
+  // reapresentada; o aluno recebia "A missão atual é esta:" seguido de uma
+  // questão NOVA. A heurística abaixo só vale para o fallback (última fala do
+  // tutor, quando o estado não foi salvo).
+  if (!opts.fromState) {
+    const hasQuestion = /\?/.test(text) || /^>/m.test(text) || endsWithActivity(text)
+    if (!hasQuestion) return null
+  }
   return `${text}\n\n${NUDGE[lang]}`
 }
 
@@ -338,6 +347,8 @@ export interface GenerateDiagnosticArgs {
   questionType?: DiagnosticQuestionType | null
   /** Correção para uma nova tentativa (ex.: a anterior nomeou o conceito). */
   extraRule?: string | null
+  /** Ajustes do admin para esta conversa (regra 25) — nunca liberam definição na pergunta. */
+  directives?: string[]
   /** Mensagens do aluno, pro modelo ter contexto (inclui o PDF). */
   messages: Parameters<typeof generateObject>[0] extends { messages?: infer M }
     ? M
@@ -403,7 +414,10 @@ Objetivo da sessão: ${args.objective}.${target}${qtype}${skip}${material}${anch
 A pergunta serve para MEDIR, não para ensinar. Ela não pode conter definição,
 explicação nem a própria resposta — se contiver, a medição não vale nada.
 
-Escreva o campo \`question\` no idioma do aluno (${args.language ?? "português"}).`,
+Escreva o campo \`question\` no idioma do aluno (${args.language ?? "português"}).${(() => {
+        const b = adminDirectivesBlock(args.directives ?? [])
+        return b ? `\n\n${b}\n(As regras acima de medição continuam valendo.)` : ""
+      })()}`,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       messages: args.messages as any,
     })

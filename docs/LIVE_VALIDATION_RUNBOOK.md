@@ -17,7 +17,40 @@ script**. Consomem créditos da OpenAI e escrevem no banco. Nada roda por aciden
 Pré-requisitos (decisões de Donati): créditos na conta OpenAI usada pelo ambiente; autorização
 para criar contas de teste; para o Preview, autorização do push.
 
-## Banco de teste isolado
+## Validação com modelo real sem banco (caminho oficial desde 28/12/2026)
+
+Decisão de Donati (28/12/2026): **não criar outro projeto Supabase**; usar só o existente
+(`dpjgmdfddjwuryivgdap`, que é o de produção) e **sem contas temporárias nele**. Por isso a
+validação com modelo real roda o `/api/chat` **real** em processo, com um banco **em memória**:
+
+```bash
+ATENIS_LIVE_MODEL=1 npm run test:live-model            # todos os cenários, 3 repetições
+ATENIS_LIVE_MODEL=1 ONLY=R30 LIVE_RUNS=1 npm run test:live-model   # rodada mínima
+```
+
+- **Código testado:** a rota de produção (`app/api/chat/route.ts`) e a rota da missão, sem mocks de
+  lógica — só o Supabase (`test/live-model/fake-supabase.ts`, com as restrições de unicidade das
+  migrations, inclusive a da evidência) e o provedor do modelo são trocados.
+- **Nenhuma requisição a Supabase:** a URL configurada é `https://harness.invalid`; o `.env.local`
+  só é lido para `AI_GATEWAY_API_KEY`. Papel `admin` da regra 25 é uma linha do perfil **em
+  memória** — nenhuma conta é criada em lugar nenhum.
+- **Modelo:** `gpt-4o-mini` via Vercel AI Gateway com a chave já existente
+  (`AI_GATEWAY_API_KEY`; saldo grátis consultável sem custo em `GET /v1/credits`). A cota grátis
+  é **5 requisições/minuto**: o harness só começa um turno com folga para 4 chamadas na janela de
+  60 s (as chamadas internas têm timeout de 20 s — esperar dentro delas viraria falso
+  "fallback"). Uma bateria completa leva ~1 h e custa centavos.
+- **Rodada inválida não conta:** qualquer erro do modelo (429, timeout) durante um cenário faz o
+  cenário falhar como "RODADA INVÁLIDA"; cenários de veredito exigem que o veredito exista
+  (um "0 falsos positivos" sem vereditos não passa).
+- **Critérios:** os mesmos de `scripts/live/quality-rules.mjs` e `s10-s14.mjs`, detectores de
+  `scripts/live/detectors.mjs` com controles dos dois lados em
+  `test/conformance/live-detectors.test.ts`. Nenhum LLM é juiz. `ATENIS_EVAL_ESCALATION_MODEL=off`.
+- **Relatório:** `.test-results/live-model-<data>.json` (commit, uso de tokens, saldo antes/depois,
+  textos e vereditos), fora do Git.
+- **O que este caminho NÃO prova:** RLS e isolamento entre contas (provados no Postgres real —
+  PGlite com as migrations, e na rodada real de 25/12), o navegador logado e a produção.
+
+## Banco de teste isolado (opcional — não exigido desde 28/12/2026)
 
 Não existe projeto Supabase de teste (confirmado pela supervisão em 25/12/2026) e esta máquina
 não tem Docker. Caminho preparado — **criar o projeto é decisão de Donati** (plano Free: US$ 0

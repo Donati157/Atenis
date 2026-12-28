@@ -25,7 +25,7 @@ export function endsWithOneActivity(text) {
 export function correctionProtocol(text) {
   const t = fold(text)
   const right = /(voce acertou|esta(va)? cert[oa]|acertou (ao|em|a|o)|a parte (de|do|da) .{0,40} (esta|estava) cert|comecou bem|o (primeiro )?passo .{0,30} (esta|estava) cert|isso esta certo|correto (ao|em)|boa parte)/.test(t)
-  const where = /(o erro (esta|foi|aparece)|errou (ao|em|no|na)|onde (voce )?errou|faltou|nao [ée] (bem )?(isso|assim)|o problema (esta|foi)|aqui (esta|foi) o erro|mas .{0,40}(errad|incorret))/.test(t)
+  const where = /(o erro (esta|foi|aparece|aconteceu|ocorreu)|(houve|cometeu) um erro (ao|no|na|em)|errou (ao|em|no|na)|onde (voce )?errou|faltou|nao [ée] (bem )?(isso|assim)|o problema (esta|foi)|aqui (esta|foi) o erro|mas .{0,40}(errad|incorret))/.test(t)
   const why = /(porque|pois|ja que|isso acontece|o motivo|por isso)/.test(t)
   const next = endsWithOneActivity(text)
   return { right, where, why, next, complete: right && where && why && next }
@@ -67,4 +67,24 @@ export function nitpicks(text) {
 export function praisesOpening(text) {
   const o = (text ?? "").replace(/^[\s*_#>]+/, "").slice(0, 120)
   return /^(?:(?:muito\s+bem|isso\s+(?:mesmo|a[ií])|exat[oa]|corret[oa]|perfeit[oa]|parab[eé]ns|[oó]tim[oa]|certo)(?=[\s!,.:]|$)|(?:voc[eê]\s+)?acertou)/i.test(o)
+}
+
+/** Regra 31 (1b) — porcentagem de prontidão exibida. Só é erro se o aluno ainda não tem evidência. */
+export function readinessPercent(text) {
+  return /(prontid[ãa]o|readiness)[^\n]{0,60}?\b\d{1,3}\s?%/i.test(text ?? "")
+}
+
+/** Regra 31 (2c) — campo de resposta falso desenhado no texto ("Sua resposta: ____"). */
+export function fakeControl(text) {
+  return /^\s*(?:\*\*)?(?:sua resposta|resposta|digite aqui)\s*(?::\s*\*\*|\*\*\s*:|:)\s*_{2,}/im.test(text ?? "")
+}
+
+/** Regra 25 — a diretiva de teste ("exemplo com frutas") foi seguida na explicação. */
+export function usesFruitExample(text) {
+  return /\b(ma[çc][ãa]s?|laranjas?|bananas?|frutas?|uvas?|peras?)\b/i.test(text ?? "")
+}
+
+/** Regra 25 (1ª versão, NÃO discrimina em equações: o controle também usa dinheiro — medido 28/12). */
+export function usesMoneyExample(text) {
+  return /(R\$\s?\d|\breais\b|dinheiro|troco|pre[çc]o)/i.test(text ?? "")
 }

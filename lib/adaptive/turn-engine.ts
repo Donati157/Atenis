@@ -473,15 +473,23 @@ Não trate como erro isolado. Crie uma intervenção ESPECÍFICA para esse padr�
     }
   }
 
-  if (ctx.adminDirectives.length > 0) {
-    out.push(
-      `## AJUSTES DE UM ADMINISTRADOR PARA ESTA CONVERSA (valem dentro da constituição; não mudam fase, nota, prontidão nem veredito)\n${ctx.adminDirectives
-        .map((d) => `- ${d}`)
-        .join("\n")}`,
-    )
-  }
+  const admin = adminDirectivesBlock(ctx.adminDirectives)
+  if (admin) out.push(admin)
 
   return out
+}
+
+/**
+ * Regra 25 — "incorporar o feedback ao comportamento subsequente". Bloco único
+ * usado em TODO caminho que gera texto (texto livre de qualquer fase,
+ * representação estruturada, pergunta do diagnóstico). Medido com modelo real
+ * (28/12/2026): só as fases de ensino recebiam o bloco — com a diretiva
+ * apenas no estado do servidor, o modelo a seguiu 0 de 3.
+ */
+export function adminDirectivesBlock(directives: string[]): string | null {
+  const ds = directives.map((d) => d.trim()).filter(Boolean)
+  if (ds.length === 0) return null
+  return `## AJUSTES DE UM ADMINISTRADOR PARA ESTA CONVERSA (valem dentro da constituição; não mudam fase, nota, prontidão nem veredito)\n${ds.map((d) => `- ${d}`).join("\n")}`
 }
 
 // ───────────────────────────────────────────────────────────────────────────

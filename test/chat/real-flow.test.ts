@@ -374,6 +374,7 @@ describe("confusão não avança e troca representação", () => {
         { aspect: "Exemplo", a: "a vida é uma viagem", b: "forte como um touro" },
         { aspect: "Erro comum", a: "achar que precisa de 'como'", b: "chamar de metáfora" },
       ],
+      example: "'Meu coração é um balão' → metáfora (sem 'como').",
       check: "Em 'seus olhos são duas estrelas', qual dos dois recursos aparece? Por quê?",
     }
     try {
@@ -391,7 +392,7 @@ describe("confusão não avança e troca representação", () => {
       expect(res.headers.get("x-atenis-phase")).toBe("representation-structured")
       expect(body).toContain("Vou explicar de outro jeito.")
       expect(body).toContain("| | metáfora | comparação |")
-      expect(body).toContain("Sua vez:")
+      expect(body).toContain("Sua vez, sem voltar à explicação:")
       expect(captured, "não pode cair em streamText").toHaveLength(0)
     } finally {
       repPayload = null

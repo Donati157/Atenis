@@ -98,7 +98,10 @@ export function missionQuestionLine(question: string): string {
   const lines = question.split("\n").map(clean).filter(Boolean)
   const asks = lines.filter((l) => /\?\s*$/.test(l) && !/^>/.test(l))
   const q = asks[asks.length - 1] ?? lines[lines.length - 1] ?? ""
-  return q.slice(0, 400)
+  // O rótulo da atividade ("Sua vez, sem voltar à explicação:") é do texto
+  // corrido; o cartão tem cabeçalho e instrução próprios — sem resíduo.
+  const unlabeled = q.replace(/^(?:sua vez|your turn|tu turno)\b[^:]{0,45}:\s*/i, "")
+  return (unlabeled || q).slice(0, 400)
 }
 
 const isQuoteBlock = (p: string) => p.split("\n").every((l) => /^\s*>/.test(l))

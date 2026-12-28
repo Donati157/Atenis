@@ -509,7 +509,7 @@ Ver [scripts/016_hide_staff_from_gestao.sql](scripts/016_hide_staff_from_gestao.
 
 Em ordem de prioridade:
 
-1. **Alto — rotas de IA sem rate limit.** Todas as rotas que chamam modelo exigem sessão (`requireUser` / `auth.getUser`; travado por `test/security/ai-routes-require-session.test.ts` — os cinco corretores estavam abertos até dez/2026). Falta rate limit por usuário (Upstash).
+1. **Alto — rotas de IA sem rate limit.** Todas as rotas que chamam modelo exigem sessão (`requireUser` / `auth.getUser`; travado por `test/security/ai-routes-require-session.test.ts` — os cinco corretores estavam abertos até dez/2026). **A correção está só na branch `feat/skill-v1-8-constituicao`: a produção (`3d49f29`, `main`) ainda aceita os corretores sem login até o deploy.** Falta rate limit por usuário (Upstash).
 2. **Alto — Sem testes automatizados.** Não há Vitest/Playwright. Considerar smoke tests pelo menos nos corretores ENEM/AP/GCD — regressão silenciosa em rubrica é caríssima.
 3. **Alto — Sem observabilidade.** Sem Sentry/LogRocket nem logs estruturados. Em produção, falha da OpenAI ou do Supabase é invisível.
 4. **Médio — Sub-app `corretor de rubricas/` desalinhado.** Usa Next 16 (não 15.2) e prompt próprio; embora também baseado em OpenAI, não compartilha o adapter/gateway do app principal. Decidir: integrar como módulo ou descontinuar.
