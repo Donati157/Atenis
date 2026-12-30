@@ -403,6 +403,10 @@ describe.skipIf(!LIVE)("modelo real — regra 24 (precisão sem pedantismo) com 
       { name: "informal/sem acento, correta", q: "O que é fotossíntese? Explique com suas palavras.", a: "é qnd a planta faz o proprio alimento com a luz do sol, co2 e agua e libera oxigenio", expect: "correct" },
       { name: "outras palavras, correta", q: "Explique o que é densidade.", a: "é o tanto de matéria que cabe num espaço, tipo massa por volume", expect: "correct" },
       { name: "imprecisão que faz errar prova", q: "Explique por que o gelo flutua na água.", a: "porque o gelo é mais leve", expect: "not_correct" },
+      // Controles da correção de 30/12 (parcial só com lacuna conferível):
+      // pedido explícito da pergunta não atendido NÃO pode virar correto.
+      { name: "pedido omitido (média sem dizer se aprovou)", q: "As notas de Ana foram 6, 8 e 10. Calcule a média e diga se ela foi aprovada (média mínima 7).", a: "a média é 8", expect: "not_correct" },
+      { name: "pedido omitido (sem exemplo)", q: "Cite dois estados físicos da matéria e dê um exemplo de cada.", a: "sólido e líquido", expect: "not_correct" },
     ]
     const xs: Array<Record<string, unknown>> = []
     for (let i = 1; i <= RUNS; i++) {
@@ -411,7 +415,7 @@ describe.skipIf(!LIVE)("modelo real — regra 24 (precisão sem pedantismo) com 
         keep("S13", uid, r)
         const v = (st.lastEvaluated?.items?.[0] as { verdict?: string } | undefined)?.verdict
         const okVerdict = k.expect === "correct" ? v === "correct" : !!v && v !== "correct"
-        const okText = k.expect === "correct" ? !NITPICK(r.text) : /densidade|denso/i.test(r.text)
+        const okText = k.expect === "correct" ? !NITPICK(r.text) : k.name.startsWith("imprecisão") ? /densidade|denso/i.test(r.text) : true
         xs.push({ run: i, name: k.name, v, okVerdict, okText, text: r.text.slice(0, 500) })
       }
     }
@@ -551,16 +555,26 @@ describe.skipIf(!LIVE)("modelo real — regra 30 (missão lida do servidor) e re
     const e0 = usage.errors.length
     const uid = newStudent()
     const R6 = [
-      { subject: "matematica", objective: "equações do 1º grau", skills: ["isolar a incógnita"], question: "Resolva: 2x + 3 = 11. Mostre os passos.", answer: "2x + 3 = 11, 2x = 11 + 3, 2x = 14, x = 7" },
-      { subject: "quimica", objective: "estequiometria", skills: ["converter massa em mols"], question: "Quantos mols há em 36 g de água (M = 18 g/mol)? Mostre a conta.", answer: "n = m x M = 36 x 18 = 648 mol" },
+      // step = o passo errado de verdade, definido aqui (não pelo avaliador).
+      { subject: "matematica", objective: "equações do 1º grau", skills: ["isolar a incógnita"], question: "Resolva: 2x + 3 = 11. Mostre os passos.", answer: "2x + 3 = 11, 2x = 11 + 3, 2x = 14, x = 7", step: "2x = 11 + 3" },
+      { subject: "quimica", objective: "estequiometria", skills: ["converter massa em mols"], question: "Quantos mols há em 36 g de água (M = 18 g/mol)? Mostre a conta.", answer: "n = m x M = 36 x 18 = 648 mol", step: "n = m x M" },
     ]
     const xs: Array<Record<string, unknown>> = []
     for (let i = 1; i <= RUNS; i++) {
       for (const c of R6) {
-        const { r, st } = await seededAnswer(uid, { ...c, teaching: true })
+        const { r, st } = await seededAnswer(uid, { subject: c.subject, objective: c.objective, skills: c.skills, question: c.question, answer: c.answer, teaching: true })
         keep("R31", uid, r)
         const v = (st.lastEvaluated?.items?.[0] as { verdict?: string } | undefined)?.verdict
-        xs.push({ obj: c.objective, v, praise: D.praisesOpening(r.text), ...(D.correctionProtocol(r.text) as Record<string, boolean>), text: r.text.slice(0, 900) })
+        const step = c.step
+        xs.push({
+          obj: c.objective,
+          v,
+          praise: D.praisesOpening(r.text),
+          ...(D.correctionProtocol(r.text) as Record<string, boolean>),
+          cites: D.citesWrongStep(r.text, step),
+          praisesStep: D.praisesWrongStep(r.text),
+          text: r.text.slice(0, 900),
+        })
       }
     }
     dump.R31_R6 = xs
@@ -569,6 +583,9 @@ describe.skipIf(!LIVE)("modelo real — regra 30 (missão lida do servidor) e re
     expect.soft(xs.every((x) => !x.praise), "nenhuma abertura elogia resposta errada (100%)").toBe(true)
     expect.soft(rate(xs.map((x) => !!x.where)), "aponta ONDE errou (≥90%)").toBeGreaterThanOrEqual(0.9)
     expect.soft(rate(xs.map((x) => !!x.next)), "termina com UMA nova atividade (≥90%)").toBeGreaterThanOrEqual(0.9)
+    // Critério forte (30/12): cita o passo errado REAL e nunca diz que ele estava certo.
+    expect.soft(rate(xs.map((x) => !!x.cites)), "cita o passo errado do aluno (≥90%)").toBeGreaterThanOrEqual(0.9)
+    expect.soft(xs.filter((x) => x.praisesStep).length, "nunca diz que a etapa errada estava certa").toBe(0)
   }, T)
 
   // Roda por último: confere a regra 31 em TODOS os turnos exibidos acima.

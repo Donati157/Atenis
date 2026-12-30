@@ -326,6 +326,10 @@ export interface ItemVerdict {
   skillIndex: number | null
   verdict: "correct" | "partial" | "incorrect"
   errorType?: ErrorType | null
+  /** Trecho da resposta do aluno onde está o erro — já conferido literal (answer-eval `groundItem`). */
+  wrongPart?: string
+  /** Pedido da pergunta que ficou sem resposta — já conferido literal. */
+  missingPart?: string
 }
 
 /**
@@ -437,10 +441,18 @@ O exercício deve ser respondido SEM consultar a explicação acima ("resolva se
     }
     for (const v of wrong) {
       const skill = v.skillIndex != null ? ctx.skills[v.skillIndex] : null
+      // Regra 6: ONDE está o erro é fato conferido pelo servidor, não palpite
+      // do modelo. Medido com modelo real (28/12): sem isto, um texto disse
+      // "você isolou a incógnita corretamente" sobre "2x = 11 + 3" — o erro
+      // estava justamente ao isolar.
+      const where = v.wrongPart
+        ? ` O erro está no trecho «${quoteSafe(v.wrongPart)}» da resposta dele (conferido pelo servidor): localize o erro citando esse trecho e NUNCA diga que essa etapa estava certa.`
+        : ""
+      const missing = v.missingPart ? ` Faltou o que a pergunta pediu: «${quoteSafe(v.missingPart)}».` : ""
       lines.push(
         `${v.verdict === "partial" ? "Acertou em parte" : "Errou"}${skill ? ` em "${skill}"` : ""}${
           v.errorType ? ` — tipo: ${v.errorType}` : ""
-        }.${v.errorType ? ` Conduta: ${REMEDIATION[v.errorType]}` : ""}`,
+        }.${where}${missing}${v.errorType ? ` Conduta: ${REMEDIATION[v.errorType]}` : ""}`,
       )
     }
     if (wrong.length) {
@@ -473,8 +485,8 @@ Não trate como erro isolado. Crie uma intervenção ESPECÍFICA para esse padr�
     }
   }
 
-  const admin = adminDirectivesBlock(ctx.adminDirectives)
-  if (admin) out.push(admin)
+  // O ajuste do admin NÃO entra aqui: vai pelo composeSystemPrompt, logo
+  // antes da constituição, em todas as fases (regra 25, medido em 28/12).
 
   return out
 }
@@ -489,7 +501,10 @@ Não trate como erro isolado. Crie uma intervenção ESPECÍFICA para esse padr�
 export function adminDirectivesBlock(directives: string[]): string | null {
   const ds = directives.map((d) => d.trim()).filter(Boolean)
   if (ds.length === 0) return null
-  return `## AJUSTES DE UM ADMINISTRADOR PARA ESTA CONVERSA (valem dentro da constituição; não mudam fase, nota, prontidão nem veredito)\n${ds.map((d) => `- ${d}`).join("\n")}`
+  return `## AJUSTES DE UM ADMINISTRADOR PARA ESTA CONVERSA — APLIQUE NESTA RESPOSTA
+O administrador do Atenis pediu, para esta conversa:
+${ds.map((d) => `- ${d}`).join("\n")}
+Cumpra isso em TUDO o que você escrever agora — explicação, exemplo, analogia e exercício. Vale dentro da constituição: não muda fase, nota, prontidão nem veredito.`
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -764,6 +779,29 @@ const PRAISE_FIX: Record<string, string> = {
   pt: "**Uma correção minha:** a sua última resposta ainda não estava certa — por isso ela conta como ponto a reforçar, e a atividade abaixo é sobre isso.",
   en: "**A correction from me:** your last answer wasn't right yet — so it counts as something to reinforce, and the activity below is about that.",
   es: "**Una corrección mía:** tu última respuesta todavía no era correcta — por eso cuenta como algo a reforzar, y la actividad de abajo es sobre eso.",
+}
+
+function quoteSafe(t: string): string {
+  return t.replace(/[«»\n\r]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120)
+}
+const foldLen = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().length
+
+/**
+ * Regra 6 (protocolo de correção) — a LOCALIZAÇÃO do erro sai do servidor.
+ * O trecho veio do avaliador e foi conferido literalmente contra a resposta
+ * do aluno; o servidor só o mostra. Uma questão só (simulado tem tabela
+ * própria) e só quando o trecho é PARTE da resposta: apontar a resposta
+ * inteira ("R$ 60") não localiza nada.
+ */
+export function errorLocationNote(verdicts: ItemVerdict[], answer: string, language: string | null): string | null {
+  if (verdicts.length !== 1) return null
+  const v = verdicts[0]
+  if (v.verdict === "correct" || !v.wrongPart) return null
+  const wp = quoteSafe(v.wrongPart)
+  if (!wp || foldLen(wp) >= foldLen(answer) - 3) return null
+  if (language === "en") return `**Where the mistake is:** in «${wp}» in your answer.`
+  if (language === "es") return `**Dónde está el error:** en «${wp}» de tu respuesta.`
+  return `**Onde está o erro:** no trecho «${wp}» da sua resposta.`
 }
 
 export function praiseCorrectionNote(language: string | null): string {

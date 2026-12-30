@@ -73,7 +73,7 @@ import {
   topicForSkill,
   type ItemVerdict,
   type TurnKind,
-  adminDirectivesBlock,
+  errorLocationNote,
 } from "@/lib/adaptive/turn-engine"
 import {
   applyScopeAnswer,
@@ -1370,11 +1370,13 @@ Não repita a explicação anterior com mais palavras — é outra representaç�
       }),
       ...languageDirectives(materialAnalysis?.vocabulary ?? []),
     )
-  } else if (!isFast) {
-    // Regra 25 fora das fases de ensino (descoberta, análise, diagnóstico em
-    // texto livre): o ajuste do admin também vale ali.
-    const admin = adminDirectivesBlock(tstate.directives)
-    if (admin) extras.push(admin)
+  }
+
+  // Regra 6: correção na fase de ensino — o servidor mostra ONDE está o erro
+  // (trecho literal da resposta, conferido). Diagnóstico não corrige (regra 3).
+  if (!isFast && isTeachingPhase && evaluatedThisTurn) {
+    const where = errorLocationNote(lastVerdicts, answerForEval, responseLanguage)
+    if (where) prefixes.push(where)
   }
 
   // Simulado devolvido: a tabela de correção sai do SERVIDOR (princípio 21).
@@ -1434,6 +1436,7 @@ Aplique agora, mesmo que a prontidão ainda não esteja alta — o simulado tamb
         extras,
         languageDirective: responseLanguage ? languageDirectivePrompt(responseLanguage) : null,
         phaseInstructionOverride: phaseOverride,
+        adminDirectives: isFast ? [] : tstate.directives,
       })
   mark("prompt_build")
 

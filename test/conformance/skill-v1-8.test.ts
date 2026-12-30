@@ -74,11 +74,11 @@ const m = (topic: string, box: number, timesSeen = 4): MasteryRow => ({
   last_seen: "2026-09-20T00:00:00Z",
   next_review: "2026-12-01T00:00:00Z",
 })
-const judge = (verdict: string, finalAnswer: string, errorType: string | null = null) => ({
+const judge = (verdict: string, finalAnswer: string, errorType: string | null = null, parts: { wrongPart?: string; missingPart?: string } = {}) => ({
   solution: "s",
   finalAnswer,
   kind: "answered",
-  items: [{ comparison: "c", skillIndex: 0, verdict, errorType }],
+  items: [{ comparison: "c", wrongPart: parts.wrongPart ?? "", missingPart: parts.missingPart ?? "", skillIndex: 0, verdict, errorType }],
   needsClarification: false,
   clarifyingQuestion: "",
 })
@@ -426,7 +426,7 @@ describe("Regra 23 — TERMINOLOGY", () => {
 
 describe("Regra 24 — PRECISION WITHOUT PEDANTRY", () => {
   it("imprecisão que troca o conceito, aceita pelo avaliador rápido, é conferida pelo mais capaz", async () => {
-    judgeQueue.push(judge("correct", "menos denso"), judge("partial", "menos denso que a água", "VOCABULARY"))
+    judgeQueue.push(judge("correct", "menos denso"), judge("partial", "menos denso que a água", "VOCABULARY", { wrongPart: "mais leve" }))
     const a = await assessAnswer({
       question: "Por que o gelo flutua na água?",
       answer: "porque é mais leve",

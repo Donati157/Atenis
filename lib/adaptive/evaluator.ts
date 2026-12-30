@@ -81,7 +81,7 @@ export function noAttemptVerdict(question: string, answer: string): AnswerVerdic
     solution: "",
     finalAnswer: "",
     kind: "answered",
-    items: [{ comparison: "O aluno disse que não sabe.", skillIndex: null, verdict: "incorrect", errorType: null }],
+    items: [{ comparison: "O aluno disse que não sabe.", wrongPart: "", missingPart: "", skillIndex: null, verdict: "incorrect", errorType: null }],
     needsClarification: false,
     clarifyingQuestion: "",
   }

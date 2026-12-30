@@ -126,6 +126,23 @@ node scripts/live/evaluator-compare.mjs /tmp/holdout2.json /tmp/holdout2.json \
   --base-key="gpt-4o-mini+off" --cand-key="gpt-4o-mini+gpt-5.4-mini:low" --budget=41
 ```
 
+**Pela chave do Gateway (30/12/2026 — a `OPENAI_API_KEY` do projeto está sem crédito):** acrescente
+`EVAL_PROVIDER=gateway` (usa `AI_GATEWAY_API_KEY` do `.env.local`). O teste espera antes de cada
+item até ter folga na cota grátis de 5 requisições/min e roda um item por vez: ~300 chamadas,
+**cerca de 75–90 min**, custo estimado ≈ US$ 0,19 (`--dry-run`). Confirme antes que o Gateway
+oferece o modelo candidato (`openai/gpt-5.4-mini`); se não oferecer, a primeira chamada falha sem
+custo relevante.
+
+```bash
+ATENIS_LIVE=1 EVAL_PROVIDER=gateway EVAL_SET=holdout2 EVAL_MODE=pipeline EVAL_REPS=3 \
+EVAL_MODELS="gpt-4o-mini+off,gpt-4o-mini+gpt-5.4-mini:low" \
+EVAL_OUT=/tmp/holdout2.json node --env-file=.env.local ./node_modules/.bin/vitest run test/live
+```
+
+A base (`gpt-4o-mini+off`) já inclui a correção da regra 24 de 30/12 (parcial só com lacuna
+conferível): a medição responde se o avaliador caro ainda compra benefício **depois** da correção
+gratuita. **Não executada** — aguarda a autorização do orçamento por Donati.
+
 Isto **não** liga o escalonamento em produção; só mede. O HOLDOUT v2 (33 itens) nunca foi usado
 para ajuste — rodar **uma vez**; depois de revelado, vira conjunto de desenvolvimento.
 

@@ -36,7 +36,7 @@ vi.mock("@ai-sdk/openai", () => {
             solution: "3x = 15 ⇒ x = 5",
             finalAnswer: "x = 5",
             kind: "answered",
-            items: [{ comparison: "igual", skillIndex: 0, verdict: "correct", errorType: null }],
+            items: [{ comparison: "igual", wrongPart: "", missingPart: "", skillIndex: 0, verdict: "correct", errorType: null }],
             needsClarification: false,
             clarifyingQuestion: "",
           }

@@ -58,7 +58,7 @@ describe("evaluateAnswer — escopo do julgamento", () => {
     expect(sys).not.toContain("bichos disformes")
     expect(sys).not.toContain("gêmeos paradoxos")
     expect(sys).toMatch(/NÃO cita trecho/)
-    expect(sys).toMatch(/definição certa, mesmo simples, é correct/)
+    expect(sys).toMatch(/definição certa, mesmo simples, informal ou com outras palavras, é correct/)
   })
 
   it("pergunta ANCORADA: só o trecho citado vai, não os outros", async () => {

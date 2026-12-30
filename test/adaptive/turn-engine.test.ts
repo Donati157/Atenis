@@ -27,6 +27,8 @@ import {
   skillStats,
   stripAdminMarker,
   teachingDirectives,
+  adminDirectivesBlock,
+  errorLocationNote,
 } from "@/lib/adaptive/turn-engine"
 import { EMPTY_STATE, evidenceTopic } from "@/lib/adaptive/thread-state"
 import { summarize } from "@/lib/adaptive/knowledge-state"
@@ -260,12 +262,30 @@ describe("teachingDirectives — fatos do turno, decididos pelo servidor", () =>
     expect(d).toMatch(/ERRO RECORRENTE — READING, 2 vezes/)
   })
 
-  it("diretivas de admin entram só desta conversa", () => {
+  it("diretivas de admin entram só desta conversa (bloco único, montado pelo composeSystemPrompt)", () => {
+    expect(adminDirectivesBlock(["use mais tabelas"])).toMatch(/ADMINISTRADOR PARA ESTA CONVERSA[\s\S]*use mais tabelas/)
+    expect(adminDirectivesBlock([" ", ""])).toBeNull()
+    // não duplica: o bloco de ensino não carrega mais a diretiva
     const d = teachingDirectives({
       target, difficulty: 2, lastVerdicts: [], errors: [], preferredRep: null,
       adminDirectives: ["use mais tabelas"], skills: SKILLS,
     }).join("\n")
-    expect(d).toMatch(/ADMINISTRADOR PARA ESTA CONVERSA[\s\S]*use mais tabelas/)
+    expect(d).not.toContain("use mais tabelas")
+  })
+
+  it("regra 6: trecho errado conferido entra na diretiva e vira a linha 'Onde está o erro' do servidor", () => {
+    const v = { skillIndex: 0, verdict: "incorrect" as const, errorType: "CALCULATION" as const, wrongPart: "2x = 11 + 3" }
+    const d = teachingDirectives({ target, difficulty: 2, lastVerdicts: [v], errors: [], preferredRep: null, adminDirectives: [], skills: SKILLS }).join("\n")
+    expect(d).toContain("«2x = 11 + 3»")
+    expect(d).toMatch(/NUNCA diga que essa etapa estava certa/)
+    const answer = "2x + 3 = 11, 2x = 11 + 3, 2x = 14, x = 7"
+    expect(errorLocationNote([v], answer, null)).toBe("**Onde está o erro:** no trecho «2x = 11 + 3» da sua resposta.")
+    expect(errorLocationNote([v], answer, "en")).toMatch(/^\*\*Where the mistake is:\*\*/)
+    // controles: trecho = resposta inteira não localiza nada; acerto não tem linha; simulado tem tabela própria
+    expect(errorLocationNote([{ ...v, wrongPart: "R$ 60" }], "R$ 60", null)).toBeNull()
+    expect(errorLocationNote([{ ...v, verdict: "correct" }], answer, null)).toBeNull()
+    expect(errorLocationNote([v, v], answer, null)).toBeNull()
+    expect(errorLocationNote([{ ...v, wrongPart: "" }], answer, null)).toBeNull()
   })
 })
 

@@ -257,7 +257,7 @@ ${FIELDS[args.id]}
 check (OBRIGATÓRIO em toda representação): UMA pergunta curta que exige APLICAR o conceito (não "entendeu?", não "quer outro exemplo?"). Não dê a resposta dela.
 Seja curto — é uma reexplicação focada, não uma aula. Escreva no idioma do aluno (${args.language ?? "português"}). Não cite trechos entre aspas atribuídos ao material.${(() => {
         const b = adminDirectivesBlock(args.directives ?? [])
-        return b ? `\n\n${b}` : ""
+        return b ? `\n\n${b}\nAqui isso vale para os campos que você preencher: o exemplo, a analogia e a pergunta check.` : ""
       })()}`,
       messages: args.messages,
     })

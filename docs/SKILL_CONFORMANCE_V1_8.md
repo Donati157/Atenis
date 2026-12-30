@@ -5,7 +5,7 @@ Fonte normativa: [docs/skill/ATENIS_SKILL_OFICIAL_V1_8.md](skill/ATENIS_SKILL_OF
 `67d0e036…14a50e`, fixado em `lib/skill/constitution.ts` e conferido por teste).
 Regras 1–29 são textualmente idênticas à v1.4; 30 e 31 são novas.
 
-Medido em **22/12/2026**; auditoria de caminhos (revisão JARVIS) em **23/12/2026**, branch `feat/skill-v1-8-constituicao`.
+Medido em **22/12/2026**; revisão por critérios pedagógicos e regras 6/24/25/31 em **30/12/2026**; auditoria de caminhos (revisão JARVIS) em **23/12/2026**, branch `feat/skill-v1-8-constituicao`.
 Matriz anterior (29 princípios, com cenários reais): [SKILL_TRACEABILITY.md](SKILL_TRACEABILITY.md).
 
 ## Como a skill é aplicada (não é "só prompt")
@@ -26,6 +26,59 @@ Matriz anterior (29 princípios, com cenários reais): [SKILL_TRACEABILITY.md](S
 | **Validado** | Mecanismo no servidor, teste de conformidade desta rodada **e** validação anterior com modelo real/banco real (SKILL_TRACEABILITY, R10/S1–S9). |
 | **Conforme (offline)** | Mecanismo no servidor e teste de conformidade passando com modelo mockado; **sem** execução com modelo real nesta rodada. |
 | **Parcial** | Parte da regra decidida/conferida pelo servidor; parte depende do texto do modelo, não medido. |
+
+## Leitura correta desta matriz (revisão de 30/12/2026)
+
+A coluna "Status" da matriz abaixo é **histórica** e otimista: "Validado" e "Conforme" foram usados
+para testes com modelo simulado e para amostras de 3 repetições, que **não** garantem que a regra
+vale em qualquer conversa. A partir de 30/12 a leitura é esta, em três eixos separados:
+
+| Eixo | Pergunta | Força da evidência |
+|---|---|---|
+| **Garantia do servidor** | O que o código decide ou confere sozinho, em qualquer conversa? | Forte: teste com controle dos dois lados **e** mutação pega. Vale para todo aluno — dentro do que o mecanismo cobre. |
+| **Comportamento do modelo** | Quando o texto é do modelo, com que frequência ele cumpre? | Fraca: 3 repetições de 1–3 cenários sintéticos com gpt-4o-mini. Com n = 6, um 6/6 é compatível com uma taxa real de falha de até ~46% (Clopper-Pearson, 95%). **Indício, não garantia.** |
+| **Produção** | O aluno real recebe isto hoje? | Nenhuma regra da v1.8 está em produção: produção = `3d49f29` (18/11/2026). |
+
+### As 31 regras pelo que o aluno vive
+
+"Garantia do servidor": **Sim** = decidido/conferido por código; **Parcial** = o servidor cobre uma
+parte e o resto é texto do modelo; o que fica com o modelo está dito. "Modelo real" = medições com
+`gpt-4o-mini` pelo harness em processo (28 e 30/12) ou anteriores (dez/2026, antes da v1.8, em
+[SKILL_TRACEABILITY.md](SKILL_TRACEABILITY.md)); "—" = não medido desde a v1.8.
+
+| # | Regra | Falha que o aluno sentiria | Garantia do servidor | Com o modelo (fica com ele) | Modelo real |
+|---|---|---|---|---|---|
+| 1 | Source-bound | citação inventada do material dele | **Sim** — citação conferida contra o texto real; bloco citado só sai verificado | — | dez/2026 (traceability) |
+| 2 | Material analysis | ensino antes de entender o material | **Sim** — fase de análise obrigatória | qualidade do resumo | dez/2026 |
+| 3 | Initial diagnostic | aula no lugar de diagnóstico | **Sim** — fase, alvo e acks fixos (sem correção) | redação da pergunta (portões de definição/citação/pergunta cega) | dez/2026 |
+| 4 | Readiness score | % de prontidão inventado | **Sim** — calculado pelo servidor; % do modelo trocado no streaming | — | 0 violações em todos os turnos (28 e 30/12) |
+| 5 | Evidence-based mastery | domínio sem ter respondido | **Parcial** — só resposta avaliada vira evidência, uma vez (índice único); o **veredito** é do avaliador (modelo) | acerto do veredito | S14: 0 erradas viraram domínio em 4 baterias |
+| 6 | Correction protocol | correção vaga, erro mal localizado | **Parcial** — linha "Onde está o erro" com trecho literal conferido (só quando o trecho é parte da resposta, não ela inteira); atividade final garantida pelo servidor | o **porquê** e a correção | localiza 5/6, cita o passo 5/6, elogia o passo errado 0/6, próxima atividade 6/6 (30/12) |
+| 7 | Self-correction | autocorreção ignorada | **Parcial** — reconstrói o domínio; julgamento é do avaliador | veredito | dez/2026 |
+| 8 | Mini-lesson | reensinar o capítulo | **Parcial** — campos obrigatórios (exemplo, contraste, UM exercício), tamanho | conteúdo das células (às vezes vago) | 3/3 (28/12) |
+| 9 | Não avançar com confusão | seguir adiante confuso | **Sim** — confusão detectada muda a fase | — | dez/2026 |
+| 10 | Representation switching | mesma explicação com mais palavras | **Sim** — servidor escolhe outra representação e a monta | — | dez/2026 |
+| 11 | Analogies | analogia sem mapeamento | **Parcial** — campo de mapeamento obrigatório | qualidade da analogia | — |
+| 12 | Contrast tables | tabela com ideia errada como fato | **Parcial** — esquema exige dois conceitos reais; erro só na linha própria | veracidade das células | 3/3 após correção (28/12) |
+| 13 | Exercise loop | resposta sem próxima ação | **Sim** — atividade acrescentada pelo servidor se faltar | — | 0 respostas sem atividade com o detector corrigido (30/12) |
+| 14 | Exercise difficulty | nível que não acompanha | **Sim** — nível decidido pelo servidor | — | dez/2026 |
+| 15 | Retrieval practice | exercício copiado da explicação | **Parcial** — rótulo do servidor na reexplicação; cópia detectada | texto livre | 3/3 (28/12) |
+| 16 | Teach-back | nível alto sem explicar com as próprias palavras | **Sim** — exigência acrescentada pelo servidor | — | dez/2026 |
+| 17 | Error recurrence | mesmo erro tratado como isolado | **Parcial** — recorrência contada pelo servidor | intervenção específica | — |
+| 18 | Integration | só exercício isolado | **Sim** — fase de integração (75–90%) | — | dez/2026 |
+| 19 | Simulation threshold | simulado cedo demais | **Sim** — limiar do servidor | — | dez/2026 |
+| 20 | Simulation mode | simulado que ensina no meio | **Parcial** | condução do simulado | — |
+| 21 | Simulation correction | correção sem tabela | **Sim** — tabela do servidor | intervenção nas lacunas | dez/2026 |
+| 22 | Mastery map | mapa inventado | **Sim** — montado pelo servidor | — | dez/2026 |
+| 23 | Terminology | termo do material traduzido | **Parcial** — conferência só na **representação**; no texto livre, só diretiva | texto livre | R23 3/3, S12 3/3 (28/12) |
+| 24 | Precision without pedantry | resposta certa contada como erro | **Parcial** — em pergunta de um pedido, "parcial" sem nada errado apontado vira correto; em pergunta de vários pedidos o servidor nunca promove | acerto do veredito; perguntas de vários pedidos | certa com outras palavras: 2/3 correta (era 0/6); errada vista como domínio: 0 (30/12). Ainda penaliza às vezes resposta certa de interpretação (1/3) |
+| 25 | Administrator feedback | aluno muda regras; ajuste do admin ignorado | **Sim** para papel, escopo e recusa anti-constituição; **Parcial** para obediência | seguir a diretiva | servidor 6/6; obediência 3/3 vs controle 0/3 (30/12) |
+| 26 | Continuity | "ok" vira resposta avaliada | **Sim** — continuidade não é avaliada; pendente reapresentado | — | 3/3 (28/12) |
+| 27 | Stop conditions | sessão sem fim claro | **Sim** | — | dez/2026 |
+| 28 | Core loop | ordem pedagógica quebrada | **Sim** — fases do servidor | — | dez/2026 |
+| 29 | Fundamental principle | — | **Parcial** (soma das demais) | — | — |
+| 30 | Interactive UI | cartão com outra pergunta; resposta antiga contada | **Sim** — cartão do pendente do servidor; id antigo recusado | — | 3/3 (28/12) |
+| 31 | Two-pass pre-publish | elogio a erro, % falso, campo falso, citação falsa | **Parcial** — o servidor confere prontidão, campo falso, elogio de abertura, citação e localização do erro; **não** confere a veracidade de todo o texto | resto do texto | 0 violações (28 e 30/12) |
 
 ## Matriz
 
@@ -386,6 +439,99 @@ palavras penaliza o aluno (6/6 no S13; 2/5 certas no S14). Opções:
 3. Manter como está (registrado como não conforme).
 
 Nenhuma foi implementada: muda o que conta como evidência na produção.
+
+## Segurança e precisão pedagógica (30/12/2026)
+
+### P0 — hotfix dos corretores (pronto, **não publicado**)
+
+- Branch `hotfix/corretores-exigem-sessao`, commit `c7d32cf` = produção `3d49f29` + **só** o portão de
+  sessão (`lib/supabase/require-user.ts` e 2 linhas no início do POST das 5 rotas
+  `enem/analyze`, `ap/analyze`, `ap/correct-part`, `gcd/analyze`, `gcd/correct-part`). Nenhuma
+  mudança pedagógica entra junto.
+- `test/security/corrector-routes-auth.test.ts` chama o POST real de cada rota: sem sessão, sessão
+  com erro, `getUser` que lança exceção e cliente que não cria → **401 e 0 chamadas ao modelo**;
+  JSON inválido sem sessão → 401; aluno, professor e admin → 200 com exatamente 1 chamada. Mutantes
+  pegos: portão sem `return` (5 falhas) e `if (!user)` ignorando o erro (5 falhas).
+- tsc limpo; suíte 890 passaram; `npm ci` com o lockfile de produção; `next build` com as
+  variáveis passa; sem elas falha em `NEXT_PUBLIC_SUPABASE_URL`, igual à produção.
+- **Previews da Vercel falham desde 25/12 em ~70 s para todas as branches** (inclusive o hotfix);
+  até 07/12 passavam em ~2 min 40 s. O build local reproduz exatamente esse tempo de falha quando
+  faltam as variáveis do Supabase — hipótese forte, **não confirmada** (o projeto está em outra conta
+  da Vercel). Conferir: `npx vercel inspect <deployment> --logs` e as variáveis do ambiente Preview.
+- Publicar = promover `c7d32cf` a produção. **Depende de autorização de Donati.** Rollback: promover
+  de novo `3d49f29`.
+
+### P1 — regra 24 (precisão sem pedantismo)
+
+Defeito (28/12): o avaliador rápido marcava "parcial" — e contava como erro — respostas certas com
+outras palavras (6/6). Correção no servidor (`groundItem`, `lib/adaptive/answer-eval.ts`):
+
+- O avaliador agora precisa **mostrar** a falha: `wrongPart` (copiado da resposta) e
+  `missingPart` (copiado da pergunta), conferidos pelo servidor.
+- Pergunta de **um** pedido + "parcial" sem nada apontado como errado → correto
+  (`grounding: "partial_sem_lacuna"`, com log).
+- Pergunta de **vários** pedidos (contagem de comandos/perguntas, ou exigências do gabarito
+  cego) → o servidor **nunca** promove. Medido: "a média é 8" para "calcule a média **e diga se foi
+  aprovada**" virava domínio falso em 2/4 chamadas na primeira versão.
+- "incorrect" nunca muda; o servidor não rebaixa nada.
+- Exemplos do prompt do avaliador **não** repetem os casos de teste (a primeira versão repetia —
+  a medição dela foi descartada por contaminação).
+
+Medição final (código final, 3 repetições, gpt-4o-mini, avaliador caro desligado):
+
+| Caso | Antes (28/12) | 30/12 |
+|---|---|---|
+| informal/sem acento, correta | correta | 3/3 correta |
+| outras palavras, correta | **parcial 6/6** | 2/3 correta (1 parcial) |
+| imprecisão "mais leve" (deve ficar parcial) | parcial | 3/3 parcial; o texto corrige para densidade 2/3 |
+| pedido omitido — média sem dizer se aprovou (controle) | — | 3/3 parcial |
+| pedido omitido — sem exemplo (controle) | — | 3/3 parcial |
+| S14: 5 certas / 5 erradas (matemática, química, interpretação) | — | certas 4/5 corretas (interpretação com "justifique" ficou parcial); **erradas vistas como domínio: 0/5** |
+
+Leitura honesta: melhorou muito e **nenhuma** resposta errada virou domínio em nenhuma bateria, mas o
+avaliador rápido ainda varia de chamada para chamada em respostas abertas (outras palavras,
+interpretação). O servidor não consegue decidir sozinho se uma interpretação está completa — é
+exatamente o que a comparação com o avaliador mais capaz deve medir.
+
+### Comparação dos avaliadores — preparada, **não executada**
+
+`test/live/evaluator-reference.live.test.ts` com `EVAL_PROVIDER=gateway` (comando, ~300 chamadas,
+~75–90 min, ≈ US$ 0,19, em [LIVE_VALIDATION_RUNBOOK.md](LIVE_VALIDATION_RUNBOOK.md)). Aguarda
+autorização do orçamento. `ATENIS_EVAL_ESCALATION_MODEL` continua `off`.
+
+### P1 — regra 25 (feedback do administrador)
+
+O bloco do admin saiu das diretivas de ensino e entrou em `composeSystemPrompt`, logo antes da
+constituição, em **todas** as fases (não no modo rápido), com instrução de aplicar em explicação,
+exemplo, analogia e exercício; também vale nos campos da representação. Medido: diretiva seguida
+**3/3** (controle sem diretiva 0/3; antes 1/3). Diretiva anti-constituição recusada 3/3; aluno não
+instala diretiva; nada vira evidência.
+
+### P1 — regras 6 e 31 (localização do erro e continuidade)
+
+- O trecho errado conferido passa a `lastVerdicts`; na fase de ensino o servidor abre a resposta
+  com **"Onde está o erro:** no trecho «…» da sua resposta." — só se for um item e o trecho for uma
+  parte estrita da resposta (resposta inteira não localiza nada). A diretiva manda citar o trecho e
+  **nunca** dizer que aquela etapa estava certa.
+- Medido (6 correções, final): localiza 5/6, cita o passo errado 5/6, elogia o passo errado 0/6,
+  abertura elogiosa 0/6, próxima atividade 6/6; regra 31 em 31 turnos exibidos: 0 violações. Nas
+  2 correções de química sem a linha do servidor o avaliador copiou a resposta inteira como trecho
+  — o servidor recusa localizar isso de propósito.
+- Detectores: 3 falsos negativos reais (atividade "tente resolver…", "Onde está o erro", fórmula
+  com `\times`) e 1 falso negativo de elogio ("você usou a fórmula …, que é a correta" quando o
+  aluno usou outra) corrigidos, cada um com texto real positivo **e** controle negativo em
+  `test/conformance/live-detectors.test.ts`. Nenhum detector foi afrouxado para passar.
+
+### Mutações desta rodada (todas pegas)
+
+M23 parcial nunca promovido · M24 trecho errado sem conferência literal · M25 pergunta inteira
+aceita como lacuna · M26 linha "Onde está o erro" removida · M27 bloco do admin fora da composição ·
+M28 resposta inteira usada como localização · M29 sem a guarda de vários pedidos (5 falhas).
+
+### Custos
+
+Créditos do gateway: 4,8951 → 4,8058 (≈ US$ 0,09 em 4 baterias + sondas, ~330 chamadas ao
+gpt-4o-mini). Sem cobrança nova, sem avaliador caro, sem banco de produção.
 
 ## Adaptações que precisam de aprovação de Donati (regra 10 da missão)
 

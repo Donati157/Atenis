@@ -30,6 +30,18 @@ export const answerItemSchema = z.object({
    */
   comparison: z.string().max(300).default(""),
   /**
+   * Regras 6 e 24. Trecho COPIADO da resposta do aluno onde está o (primeiro)
+   * erro ou imprecisão ("2x = 11 + 3", "mais leve"). O servidor confere que
+   * ele está literalmente na resposta; o que não confere vira "".
+   */
+  wrongPart: z.string().max(160).default(""),
+  /**
+   * Regra 24. Palavras COPIADAS da pergunta com o que ela pediu e o aluno não
+   * fez ("diga se foi aprovado", "Justifique com o texto"). O servidor confere
+   * que estão literalmente na pergunta.
+   */
+  missingPart: z.string().max(160).default(""),
+  /**
    * ÍNDICE da habilidade na lista HABILIDADES. O modelo ESCOLHE, não
    * escreve — é o que mantém o identificador estável entre turnos.
    */
@@ -83,6 +95,8 @@ export const judgeModelSchema = z.object({
   items: z.array(
     z.object({
       comparison: z.string(),
+      wrongPart: z.string(),
+      missingPart: z.string(),
       skillIndex: z.number().int().nullable(),
       verdict: z.enum(["correct", "partial", "incorrect"]),
       errorType: z.enum(ERROR_TYPES).nullable(),
@@ -100,6 +114,8 @@ export function normalizeJudgeOutput(raw: z.infer<typeof judgeModelSchema>): Ans
     kind: raw.kind,
     items: raw.items.slice(0, 12).map((it) => ({
       comparison: it.comparison.slice(0, 300),
+      wrongPart: it.verdict === "correct" ? "" : (it.wrongPart ?? "").slice(0, 160),
+      missingPart: it.verdict === "partial" ? (it.missingPart ?? "").slice(0, 160) : "",
       skillIndex: it.skillIndex != null && it.skillIndex >= 0 ? it.skillIndex : null,
       verdict: it.verdict,
       errorType: it.verdict === "correct" ? null : it.errorType,
@@ -268,6 +284,114 @@ export function citedExcerpts(question: string, excerpts: string[]): string[] {
   })
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// REGRA 24 — "parcial" só com lacuna que o servidor consegue conferir
+// ───────────────────────────────────────────────────────────────────────────
+//
+// Medido com modelo real (28/12/2026, avaliador rápido, configuração de
+// produção): "é o tanto de matéria que cabe num espaço, tipo massa por volume"
+// para "Explique o que é densidade" → partial 6/6 ("falta a justificativa",
+// que a pergunta não pediu); "55 reais, porque 10% de 50 é 5" → partial.
+// Partial vira evidência NEGATIVA: o aluno era penalizado por erro do tutor.
+//
+// O próprio avaliador define partial como "acertou o essencial, mas faltou
+// parte". Em pergunta de UM pedido não existe "parte que faltou": o partial
+// só se sustenta com um trecho errado copiado da resposta e conferido; sem
+// ele, resta "acertou o essencial" → correct. Em pergunta de VÁRIOS pedidos o
+// servidor não promove nada (domínio falso é o erro mais grave).
+
+const fold = (t: string) =>
+  (t ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[×*]/g, "x")
+    .replace(/[−–—]/g, "-")
+    .replace(/[«»"“”'‘’`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+const words = (t: string) => fold(t).match(/[a-z0-9]+/g) ?? []
+const stripEdge = (t: string) => fold(t).replace(/^[\s.,;:!?()]+|[\s.,;:!?()]+$/g, "")
+
+/** Verbos que toda pergunta aberta tem: sozinhos não provam pedido extra. */
+const GENERIC = new Set(
+  "explique explica explicar responda responder resposta descreva descrever diga dizer fale falar escreva escrever comente comentar suas palavras proprias com sem que o a os as um uma de do da dos das e ou por para em no na se mais menos bem melhor detalhe detalhes detalhadamente completo completa".split(" "),
+)
+/** Pedidos de uma palavra que são exigência real quando estão na pergunta. */
+const DEMANDS = /^(justifique|justifica|justificar|compare|exemplifique|cite|calcule|conclua|classifique|mostre|demonstre|interprete)$/
+
+/** O trecho errado está mesmo na resposta (e é só parte dela, ou a resposta toda curta). */
+export function groundedWrongPart(answer: string, wrongPart: string): string {
+  const w = stripEdge(wrongPart)
+  if (w.length < 2) return ""
+  return fold(answer).includes(w) ? wrongPart.trim() : ""
+}
+
+/**
+ * Quantas coisas a pergunta pede: verbos de comando distintos + frases
+ * interrogativas. "Explique o que é densidade." → 1; "Calcule a média e diga
+ * se foi aprovada." → 2; "O que Joana revela? Justifique." → 2.
+ */
+export function demandCount(question: string): number {
+  const q = fold(question)
+  const verbs = new Set(
+    (q.match(/\b(calcule|diga|justifique|explique|cite|de um exemplo|de exemplos?|identifique|classifique|compare|determine|encontre|resolva|mostre|indique|conclua|escreva|descreva|responda|interprete|demonstre|exemplifique)\b/g) ?? []).map((v) => v.replace(/s$/, "")),
+  )
+  // Pedido como substantivo depois de "e": "Cite os três estados e UM EXEMPLO de cada."
+  const nouns = (q.match(/\be (um |uma )?(exemplos?|justificativa|explicacao|conclusao)\b/g) ?? []).length
+  const asks = (question.match(/\?/g) ?? []).length
+  return verbs.size + nouns + asks
+}
+
+const stem = (w: string) => w.slice(0, 5)
+
+/**
+ * O pedido não atendido está mesmo na pergunta: cópia literal OU todas as
+ * palavras de conteúdo (radical de 5 letras) presentes nela. Medido (30/12):
+ * o avaliador escreve "dizer se foi aprovada" para "diga se ela foi
+ * aprovada" — a cópia literal sozinha recusava uma lacuna verdadeira.
+ */
+export function groundedMissingPart(question: string, missingPart: string): string {
+  const m = stripEdge(missingPart)
+  if (m.length < 3) return ""
+  const qWords = words(question)
+  const mw = words(missingPart)
+  // A pergunta inteira "faltando" contradiz "acertou o essencial".
+  if (qWords.length > 0 && mw.length / qWords.length >= 0.8) return ""
+  if (mw.length === 1) return DEMANDS.test(mw[0]) && fold(question).includes(m) ? missingPart.trim() : ""
+  const content = mw.filter((w) => w.length >= 4 && !GENERIC.has(w))
+  if (content.length === 0) return ""
+  if (fold(question).includes(m)) return missingPart.trim()
+  const qStems = new Set(qWords.map(stem))
+  return content.every((w) => qStems.has(stem(w))) ? missingPart.trim() : ""
+}
+
+export type GroundedItem = AnswerItem & { grounding?: "partial_sem_lacuna" }
+
+/**
+ * Confere o que o avaliador escreveu contra a pergunta e a resposta reais.
+ * Nunca rebaixa nada. Só promove a correct o partial que não tem como ser
+ * partial: pergunta de UM pedido (não há "parte que faltou") e nenhum trecho
+ * errado conferido na resposta. Em pergunta de vários pedidos, partial sem
+ * lacuna conferível FICA partial — medido (30/12): "a média é 8" para
+ * "calcule a média e diga se foi aprovada" teria virado domínio falso.
+ */
+export function groundItem(question: string, answer: string, it: AnswerItem, requirements = 0): GroundedItem {
+  const wrongPart = it.verdict === "correct" ? "" : groundedWrongPart(answer, it.wrongPart ?? "")
+  // Gabarito cego (quando existe) lista as exigências do enunciado: vale mais que a heurística.
+  const multi = requirements > 1 || demandCount(question) >= 2
+  const missingPart = it.verdict === "partial" && multi ? groundedMissingPart(question, it.missingPart ?? "") : ""
+  // Promove só quando o PRÓPRIO avaliador não apontou nada errado na resposta.
+  // Apontou algo que não confere literalmente → fica partial (sem mostrar o
+  // trecho): na dúvida, nunca domínio falso.
+  const saidNothingWrong = !(it.wrongPart ?? "").trim()
+  if (it.verdict === "partial" && saidNothingWrong && !multi) {
+    console.info("[atenis] regra 24: parcial sem lacuna (pergunta de um pedido, nada errado apontado) promovido a correto")
+    return { ...it, verdict: "correct", errorType: null, wrongPart: "", missingPart: "", grounding: "partial_sem_lacuna" }
+  }
+  return { ...it, wrongPart, missingPart }
+}
+
 /** A pergunta mostra algum trecho (bloco "> " ou citação longa entre aspas)? */
 export function quotesSomething(question: string): boolean {
   return /^>\s*\S/m.test(question) || /["“«][^"”»]{20,}["”»]/.test(question)
@@ -278,7 +402,9 @@ const RULES = `Antes de julgar: em "solution", resolva VOCÊ MESMO o que estava 
 Regras de julgamento:
 - Avalie o RACIOCÍNIO demonstrado, não a forma. Resposta semanticamente equivalente ao esperado é CORRECT, mesmo com outras palavras.
 - NÃO penalize linguagem informal, mistura de português e inglês, gírias ou pequenos erros de escrita que não alteram o conceito.
-- "partial" = acertou o essencial mas faltou parte (ex.: identificou e não justificou quando a justificativa era pedida; a pergunta pedia DUAS coisas — calcular E concluir — e o aluno fez só uma).
+- "partial" = acertou o essencial mas faltou parte QUE A PERGUNTA PEDIU (ex.: identificou e não justificou quando a pergunta dizia "justifique"; a pergunta pedia DUAS coisas — calcular E concluir — e o aluno fez só uma), ou disse algo impreciso que faria perder ponto na prova. Detalhe, justificativa ou passo que a pergunta NÃO pediu não faz partial: é correct.
+- "wrongPart" (quando não for correct): COPIE, letra por letra, da RESPOSTA DO ALUNO, só o PRIMEIRO passo ou expressão errada — curto (ex.: de "3y - 2 = 10, 3y = 10 - 2, 3y = 8" copie "3y = 10 - 2"; de "v = d x t = 100 x 20 = 2000 m/s" copie "v = d x t"; de "a planta só respira à noite" copie "só respira à noite"). Se a resposta tem vários passos, NUNCA copie a resposta inteira. Vazio se nada do que ele escreveu está errado.
+- "missingPart" (só em partial por falta): COPIE, letra por letra, as palavras da PERGUNTA com o que foi pedido e ele não fez (ex.: "classifique o triângulo", "cite o autor do poema"). Vazio se não falta nada que a pergunta pediu. Partial sem wrongPart e sem missingPart é contradição: nesse caso o veredito é correct.
 - "incorrect" = errou o essencial.
 - errorType (só quando não for correct): CONCEPTUAL (não entendeu o conceito), CALCULATION (conta/álgebra), READING (leu errado o enunciado), VOCABULARY (travou no termo), DISTRACTION (sabia e escorregou), INCOMPLETE (começou certo e parou).
 - TENTATIVA ERRADA É RESPOSTA. Se o aluno tentou responder — mesmo nomeando o conceito errado, mesmo vago, mesmo com justificativa que não serve para ESTE caso — kind = "answered" e verdict = "incorrect". Exemplo: o aluno nomeia um recurso que NÃO está no trecho, com uma justificativa genérica → answered, incorrect (ele tentou; errou). Mas confira SEMPRE contra o trecho: se o que ele nomeou de fato está lá, a resposta está certa, mesmo que você esperasse outro recurso. Resposta errada é justamente a evidência que mostra a lacuna: descartá-la deixaria o aluno sem correção.
@@ -313,7 +439,7 @@ export async function evaluateAnswer(args: EvaluateAnswerArgs): Promise<AnswerVe
           .join("\n")}`
       : quotesSomething(args.question)
         ? "" // cita um trecho que está na própria pergunta: julgue por ele
-        : `\n\nA pergunta NÃO cita trecho do material: é aberta (o que o aluno sabe, uma definição, um exemplo dele, um efeito). Julgue se o que ele disse está CORRETO sobre o conceito — uma definição certa, mesmo simples, é correct; certa mas incompleta é partial. Não exija identificar nada num texto que a pergunta não mostrou.`
+        : `\n\nA pergunta NÃO cita trecho do material: é aberta (o que o aluno sabe, uma definição, um exemplo dele, um efeito). Julgue se o que ele disse está CORRETO sobre o conceito — uma definição certa, mesmo simples, informal ou com outras palavras, é correct; partial só se a pergunta pediu explicitamente algo a mais que ele não fez, ou se ele disse algo impreciso. Não exija identificar nada num texto que a pergunta não mostrou.`
   const contest = args.contest
     ? `\n\nREAVALIAÇÃO: o aluno CONTESTA a correção anterior (veredito anterior: ${args.contest.previous}).
 Argumento dele: "${args.contest.argument.slice(0, 600)}"
@@ -374,8 +500,12 @@ ${RULES}
               : (args.expectedSkillIndex ?? null),
         })),
       }
-    if (args.reconcile === false) return out
-    return reconcileSymbol(reconcileNumeric(out, args.answer), args.answer, args.answerKey ?? null)
+    // Regra 24: trechos conferidos contra a pergunta e a resposta reais;
+    // partial sem lacuna conferível é correct. Vale também com reconcile off.
+    const reqs = args.answerKey?.items.length === 1 ? args.answerKey.items[0].requirements.length : 0
+    const grounded = { ...out, items: out.items.map((it) => groundItem(args.question, args.answer, it, reqs)) }
+    if (args.reconcile === false) return grounded
+    return reconcileSymbol(reconcileNumeric(grounded, args.answer), args.answer, args.answerKey ?? null)
   }
 
   try {

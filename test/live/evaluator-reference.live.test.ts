@@ -3,11 +3,13 @@
 // Desligado por padrão (custa dinheiro e depende de rede). Rodar com:
 //   ATENIS_LIVE=1 EVAL_SET=dev EVAL_MODELS=gpt-4o-mini,gpt-4.1 EVAL_REPS=2 \
 //   EVAL_MODE=judge|pipeline EVAL_OUT=/caminho/saida.json npx vitest run test/live
+//   (+ EVAL_PROVIDER=gateway para usar AI_GATEWAY_API_KEY em vez da OpenAI direta)
 //
 // A fonte de verdade é o gabarito revisado em test/fixtures/evaluator-reference.ts.
 import { describe, it } from "vitest"
 import { writeFileSync } from "node:fs"
 import { createOpenAI } from "@ai-sdk/openai"
+import { createGateway } from "@ai-sdk/gateway"
 import { DEV_SET, HOLDOUT_SET, HOLDOUT_V2_SET, type RefItem } from "@/test/fixtures/evaluator-reference"
 import { evaluateAnswer, solveReference, type AnswerKey } from "@/lib/adaptive/answer-eval"
 import { parseModelSpec, providerOptionsFor } from "@/lib/adaptive/evaluator-config"
@@ -25,7 +27,50 @@ const PRICE: Record<string, [number, number]> = {
   "gpt-5.4-mini": [0.75, 4.5],
   "gpt-5.4-nano": [0.2, 1.25],
 }
-const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY })
+// EVAL_PROVIDER=gateway (30/12/2026): a chave OpenAI do projeto está sem
+// crédito; a medição pode passar pelo Vercel AI Gateway (AI_GATEWAY_API_KEY,
+// já existente). A cota grátis é de 5 requisições por minuto: o limitador
+// abaixo espera antes de cada chamada (no máximo 4 por 61 s).
+const VIA_GATEWAY = process.env.EVAL_PROVIDER === "gateway"
+const starts: number[] = []
+async function throttle() {
+  if (!VIA_GATEWAY) return
+  for (;;) {
+    const now = Date.now()
+    while (starts.length && now - starts[0] > 61_000) starts.shift()
+    if (starts.length < 4) break
+    await new Promise((r) => setTimeout(r, 61_000 - (now - starts[0]) + 250))
+  }
+  starts.push(Date.now())
+}
+/** Antes de cada item: espera ter folga para até 3 chamadas (as chamadas têm timeout próprio de 20 s). */
+async function room() {
+  if (!VIA_GATEWAY) return
+  for (;;) {
+    const now = Date.now()
+    while (starts.length && now - starts[0] > 61_000) starts.shift()
+    if (starts.length <= 1) return
+    await new Promise((r) => setTimeout(r, 61_000 - (now - starts[0]) + 250))
+  }
+}
+const POOL = VIA_GATEWAY ? 1 : 8
+function throttled<M extends object>(m: M): M {
+  return new Proxy(m, {
+    get(target, prop, recv) {
+      const v = Reflect.get(target, prop, recv)
+      if ((prop === "doGenerate" || prop === "doStream") && typeof v === "function")
+        return async (...a: unknown[]) => {
+          await throttle()
+          return (v as (...x: unknown[]) => unknown).apply(target, a)
+        }
+      return v
+    },
+  })
+}
+const direct = createOpenAI({ apiKey: process.env.OPENAI_API_KEY })
+const gw = VIA_GATEWAY ? createGateway({ apiKey: process.env.AI_GATEWAY_API_KEY }) : null
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const openai = (id: string): any => (gw ? throttled(gw(`openai/${id}`)) : direct(id))
 
 async function pool<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length)
@@ -57,7 +102,8 @@ describe.skipIf(!LIVE)("avaliador — conjunto de referência (real)", () => {
     if (keyModel) {
       const spec = parseModelSpec(keyModel)
       const qs = [...new Map(set.map((it) => [it.question, it])).values()]
-      await pool(qs, 8, async (it) => {
+      await pool(qs, POOL, async (it) => {
+        await room()
         const k = await solveReference({
           model: openai(spec.id),
           providerOptions: providerOptionsFor(spec),
@@ -81,7 +127,8 @@ describe.skipIf(!LIVE)("avaliador — conjunto de referência (real)", () => {
     for (const m of models) {
       const jobs = set.flatMap((it) => Array.from({ length: reps }, (_, r) => ({ it, r })))
       const t0 = Date.now()
-      const rows = await pool(jobs, 8, async ({ it }) => {
+      const rows = await pool(jobs, POOL, async ({ it }) => {
+        await room()
         const s = Date.now()
         let verdict: string = "error"
         let route = ""

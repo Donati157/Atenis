@@ -16,7 +16,9 @@ describe("answer-key-store", () => {
   })
   it("o texto gravado não contém o gabarito", () => {
     const s = sealAnswerKey(KEY)!
-    expect(s).not.toMatch(/x = 5|3x/)
+    // "x = 5" tem espaço, que não existe em base64. ("3x" pode surgir por
+    // acaso no texto cifrado: o teste falhava de vez em quando.)
+    expect(s).not.toMatch(/x = 5|3x = 15/)
     expect(Buffer.from(s.split(".")[3], "base64url").toString("utf8")).not.toMatch(/x = 5/)
   })
   it("adulterado ou com outra chave → null (nunca lixo)", () => {

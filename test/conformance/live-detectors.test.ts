@@ -82,6 +82,42 @@ describe("detectores — dois lados", () => {
     expect(D.fakeControl("Resposta: x = 4, porque 2 · 4 = 8.")).toBe(false)
   })
 
+  it("regra 6: atividade cujo último parágrafo é só a fórmula ainda é atividade (texto real de 28/12) × fórmula de resultado", () => {
+    expect(D.endsWithOneActivity("Agora, vamos praticar novamente. Resolva esta equação: \n\n\\(5x - 2 = 13\\). ")).toBe(true)
+    expect(D.endsWithOneActivity("Resolva:\n\n$$3x - 5 = 10.$$")).toBe(true)
+    // controles: fórmula final sem pedido nenhum antes; explicação terminando em resultado
+    expect(D.endsWithOneActivity("Portanto, a solução correta é x = 4.\n\n\\(x = 4\\)")).toBe(false)
+    expect(D.endsWithOneActivity("Dividimos por 2 e chegamos ao resultado.\n\n$$x = \\frac{8}{2} = 4$$")).toBe(false)
+  })
+
+  it("regra 6: falsos negativos medidos em 30/12 (textos reais) × controles", () => {
+    expect(D.endsWithOneActivity("Agora, tente resolver esta equação: \\(3x - 5 = 10\\). ")).toBe(true)
+    expect(D.endsWithOneActivity("**Agora, corrija o passo da conta usando a fórmula correta.** Quantos mols você obtém?")).toBe(true)
+    expect(D.endsWithOneActivity("Tente sempre conferir o sinal.")).toBe(false)
+    expect(D.correctionProtocol("**Onde está o erro:** no trecho «36 x 18 = 648 mol» da sua resposta.").where).toBe(true)
+    expect(D.correctionProtocol("**Erro localizado:** No trecho \"n = m x M = 36 x 18\", você multiplicou.").where).toBe(true)
+    expect(D.correctionProtocol("Vamos rever a fórmula juntos. n = m/M = 2 mol.").where).toBe(false)
+    expect(D.citesWrongStep("Você usou a equação \\( n = m \\times M \\), mas o correto é dividir.", "n = m x M")).toBe(true)
+    expect(D.citesWrongStep("O correto é \\( n = \\frac{m}{M} \\).", "n = m x M")).toBe(false)
+  })
+
+  it("regra 6 (forte): cita o passo errado do aluno × correção que só refaz a conta", () => {
+    expect(D.citesWrongStep("**Onde está o erro:** no trecho «2x = 11 + 3» da sua resposta.", "2x = 11 + 3")).toBe(true)
+    expect(D.citesWrongStep("Quando você escreveu \\(2x = 11 + 3\\), somou em vez de subtrair.", "2x = 11 + 3")).toBe(true)
+    expect(D.citesWrongStep("Você usou n = m × M, mas é n = m/M.", "n = m x M")).toBe(true)
+    // controles reais (28/12): refazem a conta certa sem apontar o passo errado
+    expect(D.citesWrongStep("Você cometeu um erro ao isolar a incógnita. O passo correto após 2x + 3 = 11 é: 2x = 11 - 3", "2x = 11 + 3")).toBe(false)
+    expect(D.citesWrongStep("O conceito está correto, mas a conta não. n = 36/18 = 2 mol", "n = m x M")).toBe(false)
+  })
+
+  it("regra 6: afirmar que a etapa errada estava certa (texto real) × reconhecer acerto de verdade", () => {
+    expect(D.praisesWrongStep("Você isolou a incógnita corretamente, mas teve um erro na operação.")).toBe(true)
+    expect(D.praisesWrongStep("Você montou a equação certa; o erro está ao passar o 3 para o outro lado.")).toBe(false)
+    // real (30/12): o aluno escreveu n = m x M; o texto disse que ele usou a fórmula certa
+    expect(D.praisesWrongStep("Você usou a fórmula \\( n = \\frac{m}{M} \\), que é a correta. No entanto, você multiplicou.")).toBe(true)
+    expect(D.praisesWrongStep("Você usou a fórmula n = m × M, mas a correta é n = m/M.")).toBe(false)
+  })
+
   it("regra 25: diretiva de exemplo com frutas seguida × explicação sem frutas", () => {
     expect(D.usesFruitExample("Pense em 3 maçãs mais x laranjas dando 10 frutas.")).toBe(true)
     expect(D.usesFruitExample("Se 2 bananas custam o mesmo que x, quanto vale x?")).toBe(true)

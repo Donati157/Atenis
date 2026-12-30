@@ -27,6 +27,7 @@ import type { PhaseDecision } from "@/lib/adaptive/pedagogical-phase"
 import { phaseInstructionPrompt } from "@/lib/adaptive/pedagogical-phase"
 import { knowledgeStatePrompt, type KnowledgeSummary } from "@/lib/adaptive/knowledge-state"
 import { CONSTITUTION_PROMPT } from "@/lib/skill/constitution"
+import { adminDirectivesBlock } from "@/lib/adaptive/turn-engine"
 
 /**
  * NÚCLEO. Entra em todo request, então cada linha aqui custa por turno.
@@ -104,6 +105,8 @@ export interface ComposeArgs {
   extras?: string[]
   /** Diretiva de idioma — sempre a última. */
   languageDirective?: string | null
+  /** Ajustes do admin para esta conversa (regra 25) — logo antes da constituição. */
+  adminDirectives?: string[]
   /**
    * Substitui a instrução da fase (ex.: correção de texto pedida no chat,
    * que não é uma fase do laço de estudo).
@@ -146,6 +149,13 @@ export function composeSystemPrompt(args: ComposeArgs): string {
     args.phaseInstructionOverride ??
       phaseInstructionPrompt(args.decision, { awaitingAnswer: args.awaitingAnswer }),
   )
+
+  // Regra 25 — "incorporar o feedback ao comportamento subsequente". Medido
+  // com modelo real (28/12/2026): no meio das camadas, a diretiva gravada foi
+  // seguida 1 em 3. Instrução recente vence instrução enterrada: vem logo
+  // antes da constituição, que continua por último e não pode ser desligada.
+  const admin = adminDirectivesBlock(args.adminDirectives ?? [])
+  if (admin) parts.push(admin)
 
   // Constituição (skill oficial v1.8) DEPOIS de matéria/prova/corretor e da
   // fase: instrução recente vence instrução enterrada, e nenhuma camada

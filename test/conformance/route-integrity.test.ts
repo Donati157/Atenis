@@ -29,6 +29,7 @@ const saved: Array<Record<string, unknown>> = []
 const insertedAssistant: string[] = []
 let modelText = "Vamos lá."
 let verdict: "correct" | "incorrect" = "correct"
+let wrongPartMock = ""
 let profileRole = "student"
 let persistedAssistant: string[] | "error" = []
 let masteryRows: Array<Record<string, unknown>> = []
@@ -61,7 +62,7 @@ vi.mock("@ai-sdk/openai", () => {
             solution: "3x = 15 ⇒ x = 5",
             finalAnswer: "x = 5",
             kind: "answered",
-            items: [{ comparison: verdict === "correct" ? "igual" : "diferente", skillIndex: 0, verdict, errorType: verdict === "correct" ? null : "CALCULATION" }],
+            items: [{ comparison: verdict === "correct" ? "igual" : "diferente", wrongPart: verdict === "correct" ? "" : wrongPartMock, missingPart: "", skillIndex: 0, verdict, errorType: verdict === "correct" ? null : "CALCULATION" }],
             needsClarification: false,
             clarifyingQuestion: "",
           }
@@ -234,6 +235,7 @@ beforeEach(() => {
   verdict = "correct"
   skillsDown = false
   profileRole = "student"
+  wrongPartMock = ""
   persistedAssistant = [QUESTION]
   masteryRows = []
   delete process.env.ATENIS_MAIN_MODEL
@@ -492,6 +494,42 @@ describe("regra 31 — elogio a resposta errada nunca chega à tela", () => {
     const r = await post([user("u1", "quero estudar equações do 1º grau"), bot("a1", QUESTION), user("u2", "x = 5")])
     expect(r.text).toMatch(/Correto!/)
     expect(r.text).not.toMatch(/Uma correção minha/)
+  })
+})
+
+// ─── REGRA 6 — localização do erro vem do servidor ────────────────────────
+
+describe("regra 6 — o servidor mostra ONDE está o erro (trecho literal da resposta)", () => {
+  const STEPS = "3x = 15 + 3, 3x = 18, x = 6"
+  it("fase de ensino, resposta com passos julgada errada: a linha 'Onde está o erro' cita o trecho, antes do texto do modelo", async () => {
+    masteryRows = teachingMastery()
+    verdict = "incorrect"
+    wrongPartMock = "3x = 15 + 3"
+    modelText = "Somar 3 não faz sentido aqui: não há 3 somando do lado do x.\n\nSua vez: resolva 2x = 10. Quanto vale x?"
+    const r = await post([user("u1", "quero estudar equações do 1º grau"), bot("a1", QUESTION), user("u2", STEPS)])
+    expect(r.text).toContain("**Onde está o erro:** no trecho «3x = 15 + 3» da sua resposta.")
+    expect(r.text.indexOf("Onde está o erro")).toBeLessThan(r.text.indexOf("Somar 3"))
+    // e o modelo recebeu o fato, para explicar o porquê sem contradizer
+    expect(streamCalls.some((c) => c.system.includes("«3x = 15 + 3»"))).toBe(true)
+  })
+
+  it("controle: trecho que o avaliador 'citou' mas não está na resposta não aparece (nem para o modelo)", async () => {
+    masteryRows = teachingMastery()
+    verdict = "incorrect"
+    wrongPartMock = "3x = 12"
+    modelText = "Veja a divisão.\n\nSua vez: resolva 2x = 10. Quanto vale x?"
+    const r = await post([user("u1", "quero estudar equações do 1º grau"), bot("a1", QUESTION), user("u2", STEPS)])
+    expect(r.text).not.toContain("Onde está o erro")
+    expect(streamCalls.some((c) => c.system.includes("3x = 12"))).toBe(false)
+  })
+
+  it("controle: no DIAGNÓSTICO não há correção (regra 3) — nenhuma linha de localização", async () => {
+    masteryRows = []
+    verdict = "incorrect"
+    wrongPartMock = "3x = 15 + 3"
+    const r = await post([user("u1", "quero estudar equações do 1º grau"), bot("a1", QUESTION), user("u2", STEPS)])
+    expect(judged().length).toBeGreaterThan(0)
+    expect(r.text).not.toContain("Onde está o erro")
   })
 })
 

@@ -6,7 +6,7 @@ type Raw = {
   solution: string
   finalAnswer: string
   kind: "answered" | "not_an_answer"
-  items: Array<{ comparison: string; skillIndex: number | null; verdict: string; errorType: string | null }>
+  items: Array<{ comparison: string; wrongPart?: string; missingPart?: string; skillIndex: number | null; verdict: string; errorType: string | null }>
   needsClarification: boolean
   clarifyingQuestion: string
 }
@@ -32,11 +32,11 @@ const { modelConfig, parseModelSpec, providerOptionsFor } = await import("@/lib/
 
 const weak = { model: { id: "weak" } as never, label: "weak" }
 const strong = { model: { id: "strong" } as never, label: "strong" }
-const raw = (verdict: string, finalAnswer: string, extra: Partial<Raw> = {}): Raw => ({
+const raw = (verdict: string, finalAnswer: string, extra: Partial<Raw> = {}, parts: { wrongPart?: string; missingPart?: string } = {}): Raw => ({
   solution: "s",
   finalAnswer,
   kind: "answered",
-  items: [{ comparison: "c", skillIndex: null, verdict, errorType: verdict === "correct" ? null : "CONCEPTUAL" }],
+  items: [{ comparison: "c", wrongPart: parts.wrongPart ?? "", missingPart: parts.missingPart ?? "", skillIndex: null, verdict, errorType: verdict === "correct" ? null : "CONCEPTUAL" }],
   needsClarification: false,
   clarifyingQuestion: "",
   ...extra,
@@ -86,13 +86,43 @@ describe("roteamento", () => {
     expect(a.verdict?.items[0].verdict).toBe("incorrect")
   })
 
-  it("veredito parcial do rápido → confirmado pelo mais capaz", async () => {
-    queues.weak = [raw("partial", "")]
+  it("veredito parcial do rápido (com lacuna conferível) → confirmado pelo mais capaz", async () => {
+    queues.weak = [raw("partial", "", {}, { wrongPart: "só pela água" })]
     queues.strong = [raw("correct", "")]
-    const a = await assessAnswer({ question: "O que é erosão?", answer: "desgaste do solo pela água e vento", models: { primary: weak, escalation: strong } })
+    const a = await assessAnswer({ question: "O que é erosão?", answer: "desgaste do solo só pela água", models: { primary: weak, escalation: strong } })
     expect(seen).toEqual(["weak", "strong"])
     expect(a.route).toBe("escalated")
     expect(a.verdict?.items[0].verdict).toBe("correct")
+  })
+
+  // Regra 24 (medido com modelo real, 28/12): partial sem lacuna conferível
+  // era evidência negativa para resposta certa dita com outras palavras.
+  it("parcial SEM lacuna conferível (nada errado na resposta, nada pedido faltando) → correct, sem escalar", async () => {
+    queues.weak = [raw("partial", "", {}, { missingPart: "falta a justificativa" })]
+    const a = await assessAnswer({
+      question: "Explique o que é densidade.",
+      answer: "é o tanto de matéria que cabe num espaço, tipo massa por volume",
+      models: { primary: weak, escalation: strong },
+    })
+    expect(seen).toEqual(["weak"])
+    expect(a.verdict?.items[0].verdict).toBe("correct")
+  })
+
+  it("controle: parcial com pedido da pergunta realmente não atendido continua parcial (sem avaliador caro)", async () => {
+    queues.weak = [raw("partial", "", {}, { missingPart: "diga se foi aprovado" })]
+    const a = await assessAnswer({
+      question: "As notas foram 6, 8 e 10. Calcule a média e diga se foi aprovado (média 7).",
+      answer: "a média é 8",
+      models: { primary: weak, escalation: null },
+    })
+    expect(a.verdict?.items[0].verdict).toBe("partial")
+    expect(a.verdict?.items[0].missingPart).toBe("diga se foi aprovado")
+  })
+
+  it("controle: parcial por imprecisão copiada da resposta continua parcial", async () => {
+    queues.weak = [raw("partial", "", {}, { wrongPart: "mais leve" })]
+    const a = await assessAnswer({ question: "Explique por que o gelo flutua na água.", answer: "porque o gelo é mais leve", models: { primary: weak, escalation: null } })
+    expect(a.verdict?.items[0].verdict).toBe("partial")
   })
 
   it("contestação vai ao mais capaz mesmo em pergunta objetiva", async () => {
@@ -126,10 +156,12 @@ describe("inconclusivo — nenhuma evidência definitiva", () => {
 
   it("resposta ambígua: usa a pergunta de esclarecimento do avaliador", async () => {
     queues.strong = [
-      raw("partial", "personificação", {
-        needsClarification: true,
-        clarifyingQuestion: "Você citou metáfora e personificação: qual das duas é a do trecho?",
-      }),
+      raw(
+        "partial",
+        "personificação",
+        { needsClarification: true, clarifyingQuestion: "Você citou metáfora e personificação: qual das duas é a do trecho?" },
+        { wrongPart: "metáfora ou personificação" },
+      ),
     ]
     const a = await assessAnswer({ question: FIG, answer: "metáfora ou personificação", models: { primary: weak, escalation: strong } })
     expect(a.status).toBe("inconclusive")
@@ -229,7 +261,7 @@ describe("gabarito cego", () => {
 
   it("pergunta de várias partes aceita pelo rápido → confirma no mais capaz", async () => {
     queues.weak = [raw("correct", "sólido, líquido e gasoso")]
-    queues.strong = [raw("partial", "sólido, líquido e gasoso; exemplos")]
+    queues.strong = [raw("partial", "sólido, líquido e gasoso; exemplos", {}, { missingPart: "um exemplo de cada" })]
     const a = await assessAnswer({
       question: "Cite os três estados físicos e um exemplo de cada.",
       answer: "sólido, líquido e gasoso",
@@ -243,7 +275,7 @@ describe("gabarito cego", () => {
 
   it("imprecisão conhecida que troca o conceito aceita pelo rápido → confirma no mais capaz", async () => {
     queues.weak = [raw("correct", "menos denso")]
-    queues.strong = [raw("partial", "menos denso que a água")]
+    queues.strong = [raw("partial", "menos denso que a água", {}, { wrongPart: "mais leve" })]
     const a = await assessAnswer({
       question: "Por que o gelo flutua na água?",
       answer: "porque é mais leve",

@@ -468,22 +468,24 @@ Escreva o campo \`question\` no idioma do aluno (${args.language ?? "português"
  *
  * É uma frase fixa escolhida por enum, não texto do modelo: reconhecer como
  * foi não pode virar a aula que esta fase existe pra impedir. Nenhuma das
- * variantes revela a resposta correta.
+ * variantes revela a resposta correta. A de "partial" dizia "falta a
+ * justificativa" para QUALQUER lacuna — afirmava ao aluno uma falta que,
+ * medido com modelo real (28/12), a pergunta muitas vezes nem pedia.
  */
 const ACK: Record<string, Record<"correct" | "partial" | "incorrect", string>> = {
   pt: {
     correct: "Isso. Vamos para a próxima.",
-    partial: "Você está no caminho, mas falta a justificativa. Guardo isso e sigo.",
+    partial: "Você acertou uma parte, não tudo. Guardo isso e sigo.",
     incorrect: "Não é por aí — e errar aqui é informação útil pra mim. Próxima:",
   },
   en: {
     correct: "That's right. On to the next one.",
-    partial: "You're on track, but the justification is missing. Noted — moving on.",
+    partial: "You got part of it, not all of it. Noted — moving on.",
     incorrect: "Not quite — and getting it wrong here is useful information. Next:",
   },
   es: {
     correct: "Correcto. Vamos a la siguiente.",
-    partial: "Vas por buen camino, pero falta la justificación. Lo anoto y sigo.",
+    partial: "Acertaste una parte, no todo. Lo anoto y sigo.",
     incorrect: "No es por ahí — y equivocarte aquí me da información útil. Siguiente:",
   },
 }
